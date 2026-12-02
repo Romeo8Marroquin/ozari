@@ -15,7 +15,7 @@ import type { ResolverResult } from 'react-hook-form';
 import { z } from 'zod';
 import type { Product } from '../products/product.types';
 import { hasVariants, stockKey, variantFor } from '../products/productVariations';
-import type { DriverAvailability, ProductAvailability } from './order.types';
+import type { DriverAvailability, DriverConflict, ProductAvailability } from './order.types';
 
 const KEY = 'modules.panel.orders.create.errors';
 
@@ -554,7 +554,8 @@ export function gapLabelKey(minutes: number): { key: string; count: number } {
  * memoizes them on `t` alone and never has to rebuild them per probe.
  */
 export interface DriverConflictMessages {
-  conflict: (driverName: string, at: string) => string;
+  /** One clash, worded from the answer: WHOSE order (`clientName`), which event of it, when. */
+  conflict: (conflict: DriverConflict, driverName: string) => string;
   /** This order's own delivery and collection are too close together. */
   selfOverlap: (gapMinutes: number) => string;
 }
@@ -594,7 +595,7 @@ export function appendDriverConflictErrors(
     if (!errors[field] && !(result.errors as Record<string, unknown>)[field]) {
       errors[field] = {
         type: 'driver',
-        message: messages.conflict(driver.driverName ?? '', conflict.at),
+        message: messages.conflict(conflict, driver.driverName ?? ''),
       };
     }
   });

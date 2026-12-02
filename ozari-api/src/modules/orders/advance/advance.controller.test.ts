@@ -486,6 +486,7 @@ describe("advanceOrder", () => {
           pickupAt: null,
           deliveredAt: null,
           collectedAt: null,
+          deliveryNameKms: encryptKms("María López"),
           assignedUser: { fullNameKms: encryptKms("Ana Ruiz") },
         },
       ]);

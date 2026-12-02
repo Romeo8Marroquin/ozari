@@ -202,12 +202,14 @@ stock keys):
 
 | Case | Message |
 |---|---|
-| Probe, conflict found | `Ese horario se cruza con otro evento de {{driver}} a las {{time}}.` |
-| Probe, conflict + admin can see it | + a link: `Ver pedido` |
-| Save rejected (409) | `No fue posible guardar: {{driver}} ya tiene un evento a las {{time}}. Debe haber al menos {{gap}} entre entregas y recolecciones.` |
+| Probe, conflict found | `Ese horario se cruza con la {{event}} de {{client}}, a cargo de {{driver}} ({{time}}).` |
+| Probe, conflict + admin can see it | + one link per clashing order: `Ver pedido de {{client}}` |
+| Save rejected (409) | `No fue posible guardar: {{driver}} tiene la {{event}} de {{client}} el {{time}}. Debe haber al menos {{gap}} entre entregas y recolecciones.` |
 | The order's own two events collide (§3.1) | `La entrega y la recolección de este pedido están demasiado cerca. Deja al menos {{gap}} entre ambas.` |
 | No driver chosen yet | *(nothing — never nag about a field the admin has not reached)* |
 
+`{{client}}` is the clashing order's client (`clientName` on every conflict, owner 2026-12-02 — the
+owner knows orders by client, never by number) and `{{event}}` its kind ("entrega" / "recolección").
 `{{gap}}` is formatted from the preference ("1 hora", "45 minutos"), never hardcoded — the admin can
 change it, and copy that lies about a configurable number is worse than copy that omits it.
 

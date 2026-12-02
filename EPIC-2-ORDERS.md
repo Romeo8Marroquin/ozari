@@ -383,7 +383,7 @@ controller is the thing that would make this expensive.
 | **Goods conflict, future events** | ✅ Real. `buildRentedInWindowWhere` counts every line whose order's status holds: `OUT` unconditionally, `WINDOW` only when `serviceStart < windowEnd && serviceEnd > windowStart`. Re-checked INSIDE the create/update transaction under `SELECT … FOR UPDATE` product locks, so two concurrent bookings can't both pass. Edit excludes the order itself. |
 | **Physical-delivery conflict (the logistics pad)** | ✅ Real, and it blocks the admin too. **Rewritten 2026-07-30 as a per-DRIVER rule** (`logistics/buildDriverConflictWhere` + `refineConflicts`, EPIC-2-DRIVER-AVAILABILITY): each event occupies `[at − gap/2, at + gap/2]` of its assignee's day and two blocks may not overlap — numerically identical to the old global `buildSpacingConflictWhere`, which is GONE. Exclusive bounds (exactly the gap apart is allowed). Also covers the order's own delivery vs collection (`selfOverlap`). |
 | **Spacing is parametrized** | ✅ `app_preferences.orders.logisticsSpacingMinutes` (60), read from the DB inside the transaction — never hardcoded. An admin screen can change it with zero code change. |
-| **Washing turnaround** | ✅ **Wired 2026-07-29.** `orders.turnaroundMinutes` (120) now widens the hold: a held row blocks while `serviceEnd > windowStart − turnaround`, so goods are not free the instant a billed window ends. Read with the spacing rule in ONE query (`loadOrderTimingPreferences`) by create, edit, reopen AND the availability probe — the probe must answer with the same rule the save enforces. `0` is a valid setting (no cleaning step) and restores the old behaviour exactly. |
+| **Washing turnaround** | ✅ **Wired 2026-07-29, both sides 2026-12-02.** `orders.turnaroundMinutes` (120) widens the hold on BOTH orders: a held row blocks while `serviceEnd > windowStart − turnaround` (its units are still washing when this delivery needs them) **and** `serviceStart < windowEnd + turnaround` (THIS order's units would still be washing when it goes out — the first fix only had the first side, so an order created AHEAD of an existing booking could eat that booking's washing time). Read with the spacing rule in ONE query (`loadOrderTimingPreferences`) by create, edit, reopen AND the availability probe — the probe must answer with the same rule the save enforces. `0` is a valid setting (no cleaning step) and restores the old behaviour exactly. |
 | **Per-driver anything** | ✅ **Done 2026-07-30.** The pad is scoped to `assignedUserId`, so a second driver does not block the first; the assignee is required (Q-D2), so every event has an owner. |
 | **Nothing is checked for an order that reserves nothing** | ✅ **Done 2026-07-31** (EPIC-2-DRIVER-AVAILABILITY §4.5). `pendingLogisticsEvents` gives the pad the same stance the stock rules always had: an event occupies its driver from scheduling until it actually HAPPENS (its actual is stamped), or never if the order was cancelled. Editing a cancelled or finished order is therefore pure paperwork — no goods check, no driver check, no possible `409` — and a driver's completed morning stops reserving their afternoon. The same pass fixed the probe (it never excluded the edited order from the GOODS half, so it answered a stricter question than the save) and the form (which kept capping after the server had stopped). |
 | **Stock POOLS — product variations** | ✅ **Built 2026-10-29** (EPIC-1-INVENTORY §3b). Goods are counted per **pool**: a product without variations is one, and each variant of one is its own (`stockKey(productId, variantId)` in `orders.service.ts` — one key shape shared by products and orders). Every rented-in-window / rented-now `groupBy` runs on `["productId","variantId"]`. The create/edit/reopen checks compare per pool (`poolQuantity`: the variant's own `quantity`, else the product's; `null` = the product is deleted or the variant retired → a conflict with `available: 0`). The product row lock still serializes every pool of that product. `POST /orders/availability` keeps its request (`productIds`); a variant product answers `variants: [{ variantId, available }]` (active variants, id order) and its `available` = their sum (`null` when any is). A line's identity is the `(productId, variantId)` pair: two colours are two lines, the same pair twice is `duplicateLineProduct`, and the edit reconciles lines and sale-stock deltas by that pair. **Shared stock (2026-10-30):** a product with `sharedStock` is ONE pool, `(productId, null)` — its variations are configurations of the same unit (the arrangement with or without its add-on). Line identity stays the pair, but every check sums the lines on the pool first; the probe adds `sharedStock` and reports the pool figure on each variant; a shortage's conflict names the product only, with the combined `requested`. The order form mirrors it (`poolKeyOf`). |
@@ -399,9 +399,11 @@ availability for a FUTURE window was answered by the billed overlap alone. So:
 > An order billed to Saturday 18:00 and a new request for Saturday 20:00 **both passed** — the units
 > were counted free the minute the first billing window ended, with no washing gap.
 
-Fixed by widening the `WINDOW` branch, exactly as predicted — one expression, no refactor. **Copy the
+Fixed by widening the `WINDOW` branch, exactly as predicted — one expression, no refactor. (2026-12-02:
+the mirror side was missing and is now in — the requested window's END is pushed out by the
+turnaround too, so a later booking is never promised units still in this order's wash.) **Copy the
 shape of the fix for the next rule:** the turnaround is subtracted from the REQUESTED window's start
-rather than added to every held row's end. Same comparison (`heldEnd + turnaround > start` ⇔
+(and added to its end) rather than applied to every held row. Same comparison (`heldEnd + turnaround > start` ⇔
 `heldEnd > start − turnaround`), but it stays a plain column compare an index can serve instead of a
 per-row computation. `loadOrderTimingPreferences` reads it with the spacing rule in ONE query, used
 by create, edit, reopen **and the availability probe** — a probe answering by a different rule than
@@ -539,7 +541,7 @@ point of this correction is that the two are different facts.
 ### Where a logistics conflict surfaces (✅ ANSWERED + BUILT, 2026-07-30)
 
 The thin payload flagged here is fixed. The `409` now carries `data.driverConflict`
-(`{ orderId, at, kind, blocks, driverName, gapMinutes }`) or `data.selfOverlap` (`{ gapMinutes }`),
+(`{ orderId, at, kind, blocks, clientName, driverName, gapMinutes }`) or `data.selfOverlap` (`{ gapMinutes }`),
 and the probe answers the same question live in `data.driver` before the admin ever submits.
 
 Two rules came out of it, both load-bearing:
@@ -562,7 +564,11 @@ es-GT both sides; OpenAPI + tests same-commit; 100% coverage.
 ## 8. Availability + conflict UX (admin)
 
 On any create/edit: per-line availability for the requested window; on conflict show exactly which
-lines lack stock and the counts (admin sees everything), plus nearby-day availability. The 409
+lines lack stock and the counts (admin sees everything), plus nearby-day availability. ✅ **WHY is
+built (2026-12-02):** the probe names, per rental pool, which orders hold the missing units — by
+CLIENT, how many, and the reason (overlapping dates, either side's washing, still with the client,
+waiting for "Listo", overdue) — and the form explains it in the Productos card. Never an error: the
+order can still be created with what is free. Detail: `MODULES.md` (Stock HOLDS). The 409
 conflict pattern from product updates applies (someone else confirmed first → reload, re-offer).
 
 ## 9. Resolved late + still OPEN
