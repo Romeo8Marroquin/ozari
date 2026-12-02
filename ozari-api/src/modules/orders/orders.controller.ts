@@ -44,6 +44,8 @@ import {
   projectDriverAvailability,
   selfOverlap,
 } from "./logistics/logistics.service.js";
+import type { StockHoldModel } from "./holds/holds.models.js";
+import { collectStockHolds, heldLineSelect, projectStockHolds } from "./holds/holds.service.js";
 import {
   ASSIGNABLE_ROLES,
   OrderDiscountExceedsTotalError,
@@ -1198,7 +1200,9 @@ export const getOrdersCatalog = async (
  * - **Do we have the goods?** Per product, the takeable amount for the window, so the picker can
  *   annotate amounts and reconcile picked lines. Rentals are fleet minus what's held in the window
  *   (only computable once a pickup exists → `null` otherwise); sales are current stock. Exact
- *   counts — the ADMIN runs the business (§11.A); a Client tier would cap instead.
+ *   counts — the ADMIN runs the business (§11.A); a Client tier would cap instead. Beside each
+ *   rental pool, its `holds`: WHICH orders (by client) hold the missing units and WHY — dates that
+ *   overlap, a washing period, units still out — shaped by `projectStockHolds` (Admin only).
  * - **Can the driver be there?** Only when an `assignedUserId` is sent: whether either of the
  *   order's events would overlap a block already on that driver's day, plus whether the order's own
  *   delivery and collection are too close to each other. Shaped by `projectDriverAvailability`, so
@@ -1253,10 +1257,12 @@ export const getOrderAvailability = async (
             select: { deliveredAt: true, collectedAt: true, cancelledAt: true },
           })
         : null;
-    const rentedRows =
+    // The held LINES rather than a `groupBy`: the same rows give the count AND its explanation (who
+    // holds the units and why — `holds/`), so the admin is never shown a figure and a reason that
+    // came from two different reads.
+    const heldRows =
       rentalIds.length > 0 && body.pickupAt
-        ? await prismaClient.serviceDetail.groupBy({
-            by: ["productId", "variantId"],
+        ? await prismaClient.serviceDetail.findMany({
             where: buildRentedInWindowWhere(
               rentalIds,
               body.deliveryAt,
@@ -1269,13 +1275,23 @@ export const getOrderAvailability = async (
                 }),
               },
             ),
-            _sum: { quantity: true },
+            select: heldLineSelect,
           })
         : [];
-    const rentedByPool = sumByPool(
-      rentedRows.map(rentedRowQuantity),
-      new Map(products.map((product) => [product.id, product])),
-    );
+    const productById = new Map(products.map((product) => [product.id, product]));
+    const rentedByPool = sumByPool(heldRows, productById);
+    const holdsByPool =
+      body.pickupAt !== undefined
+        ? collectStockHolds(heldRows, productById, holding, {
+            windowStart: body.deliveryAt,
+            windowEnd: body.pickupAt,
+            turnaroundMinutes,
+            now: new Date(),
+          })
+        : new Map<string, StockHoldModel[]>();
+    const actor = { role: req.user?.userRole ?? RolesEnum.Client };
+    const holdsOf = (product: { id: number; sharedStock: boolean }, variantId: number | null) =>
+      projectStockHolds(actor, holdsByPool.get(poolKey(product, variantId)));
 
     // Per STOCK POOL: the product's own, or each active variant's (the product's `available` is
     // then their sum — `null` while a rental has no window, exactly like a plain rental). A
@@ -1291,8 +1307,15 @@ export const getOrderAvailability = async (
           ? Math.max(0, pool - (rentedByPool.get(poolKey(product, variantId)) ?? 0))
           : null;
       };
+      // `holds` (Admin tier) sit on whichever entry owns the POOL: the product for a plain or a
+      // shared-stock product, each variant for per-variant pools. Sales never hold (their stock was
+      // decremented when sold), so they have nothing to explain.
       if (product.variants.length === 0) {
-        return { productId: product.id, available: availableFor(product.quantity, null) };
+        return {
+          productId: product.id,
+          available: availableFor(product.quantity, null),
+          ...holdsOf(product, null),
+        };
       }
       if (product.sharedStock) {
         const available = availableFor(product.quantity, null);
@@ -1301,11 +1324,13 @@ export const getOrderAvailability = async (
           available,
           sharedStock: true,
           variants: product.variants.map((variant) => ({ variantId: variant.id, available })),
+          ...holdsOf(product, null),
         };
       }
       const variants = product.variants.map((variant) => ({
         variantId: variant.id,
         available: availableFor(variant.quantity, variant.id),
+        ...holdsOf(product, variant.id),
       }));
       const available = variants.some((variant) => variant.available === null)
         ? null
@@ -1334,7 +1359,7 @@ export const getOrderAvailability = async (
         },
       );
       driver = projectDriverAvailability(
-        { role: req.user?.userRole ?? RolesEnum.Client },
+        actor,
         {
           conflicts,
           selfOverlap: selfOverlap(events, spacingMinutes),

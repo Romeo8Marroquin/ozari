@@ -48,6 +48,7 @@ const candidate = (
   pickupAt: pickupAt ? at(pickupAt) : null,
   deliveredAt: performed.deliveredAt ? at(performed.deliveredAt) : null,
   collectedAt: performed.collectedAt ? at(performed.collectedAt) : null,
+  deliveryNameKms: encryptKms("María López"),
   assignedUser: { fullNameKms: encryptKms("Ana Ruiz") },
 });
 
@@ -327,7 +328,7 @@ describe("findDriverConflicts", () => {
     service: { findMany: vi.fn().mockResolvedValue(rows) },
   });
 
-  it("widens in SQL, refines in code, and decrypts who is busy", async () => {
+  it("widens in SQL, refines in code, and decrypts who is busy — and with WHOSE order", async () => {
     const prisma = client([candidate(9, "2026-08-01T14:30:00Z")]);
     await expect(
       findDriverConflicts(prisma, [delivery("2026-08-01T14:00:00Z")], {
@@ -341,6 +342,8 @@ describe("findDriverConflicts", () => {
           at: at("2026-08-01T14:30:00Z"),
           kind: "DELIVERY",
           blocks: "DELIVERY",
+          // The owner knows an order by its client: "busy with María López's delivery".
+          clientName: "María López",
         },
       ],
       driverName: "Ana Ruiz",
@@ -451,6 +454,16 @@ describe("projectDriverAvailability", () => {
       { conflicts: [], selfOverlap: true, gapMinutes: 60 },
     );
     expect(projected).toMatchObject({ available: false, selfOverlap: true });
+  });
+
+  it("passes the clashing order's CLIENT through to the admin", () => {
+    const named = [{ ...conflicts[0]!, clientName: "María López" }];
+    expect(
+      projectDriverAvailability(
+        { role: RolesEnum.Admin },
+        { conflicts: named, selfOverlap: false, gapMinutes: 60 },
+      ).conflicts,
+    ).toEqual(named);
   });
 
   it("is available when nothing collides at all", () => {

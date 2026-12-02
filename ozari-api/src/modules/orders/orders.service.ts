@@ -1094,10 +1094,12 @@ export async function loadOrderTimingPreferences(
  * - `NONE` statuses and soft-deleted rows never hold, and SALE lines never hold (their stock was
  *   decremented at creation).
  *
- * **The window a hold occupies is the billed period PLUS the washing turnaround.** Units come back
- * dirty: they are not available the instant an event's billed period ends, they are available once
- * they have been cleaned. Without this, two future orders could be promised the same chairs with a
- * ten-minute gap — the check would pass and the business would fail (owner rule, 2026-07-29).
+ * **The window a hold occupies is the billed period PLUS the washing turnaround** — on BOTH orders:
+ * the held one's units are washed before this one can take them, and this one's are washed before a
+ * later held order can. Units come back dirty: they are not available the instant an event's billed
+ * period ends, they are available once they have been cleaned. Without this, two future orders could
+ * be promised the same chairs with a ten-minute gap — the check would pass and the business would
+ * fail (owner rule, 2026-07-29; the AFTER side, 2026-12-02).
  * `turnaroundMinutes` comes from the `orders.turnaroundMinutes` preference, so an operation with no
  * cleaning step sets it to 0 and gets the old behaviour exactly.
  *
@@ -1121,10 +1123,17 @@ export function buildRentedInWindowWhere(
   holding: { out: number[]; window: number[] },
   { turnaroundMinutes, excludeServiceId }: RentedWindowOptions,
 ): Prisma.ServiceDetailWhereInput {
-  // Applied to the REQUESTED window's start rather than to every held row's end — mathematically
-  // the same comparison (`heldEnd + turnaround > start` ⇔ `heldEnd > start − turnaround`), but this
-  // way it stays a plain column comparison the index can serve.
-  const clearedBy = new Date(windowStart.getTime() - turnaroundMinutes * 60 * 1000);
+  // The washing period cuts BOTH ways, and both are applied to the REQUESTED window — never to every
+  // held row — so each stays a plain column comparison the index can serve:
+  //  - BEFORE: a held order's units come back at its end and are washed for `turnaround`, so they
+  //    are not ready for this delivery until `heldEnd + turnaround` (⇔ `heldEnd > start − turnaround`);
+  //  - AFTER: THIS order's units come back at its own end and are washed too, so a held order
+  //    delivering before `end + turnaround` would be promised units still in the wash (owner,
+  //    2026-12-02 — the first fix only covered the BEFORE side, so an order created AHEAD of an
+  //    existing booking could eat that booking's washing time).
+  const turnaroundMs = turnaroundMinutes * 60 * 1000;
+  const clearedBy = new Date(windowStart.getTime() - turnaroundMs);
+  const washedBy = new Date(windowEnd.getTime() + turnaroundMs);
   return {
     productId: { in: productIds },
     isActive: true,
@@ -1137,7 +1146,7 @@ export function buildRentedInWindowWhere(
         { serviceStatusId: { in: holding.out } },
         {
           serviceStatusId: { in: holding.window },
-          serviceStart: { lt: windowEnd },
+          serviceStart: { lt: washedBy },
           serviceEnd: { gt: clearedBy },
         },
       ],

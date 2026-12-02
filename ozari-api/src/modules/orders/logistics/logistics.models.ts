@@ -67,16 +67,20 @@ export interface OrderScheduleModel {
  *  its driver until it has HAPPENED (§4.5). */
 export interface ConflictCandidateModel extends OrderScheduleModel {
   id: number;
+  /** The candidate's client (its delivery-name snapshot, decrypted) — carried through so a clash
+   *  can say WHOSE delivery the driver is busy with; the owner knows orders by client, not number. */
+  clientName?: string;
 }
 
-/** One real overlap: the OTHER order's event (`at`/`kind`) and WHICH of the checked order's own
- *  events it collides with (`blocks`) — so a form can put the error on the right date input
- *  instead of on both. */
+/** One real overlap: the OTHER order's event (`at`/`kind`), WHOSE order it is (`clientName`), and
+ *  WHICH of the checked order's own events it collides with (`blocks`) — so a form can put the
+ *  error on the right date input instead of on both. */
 export interface DriverConflictModel {
   orderId: number;
   at: Date;
   kind: LogisticsEventKindModel;
   blocks: LogisticsEventKindModel;
+  clientName?: string;
 }
 
 /** One conflict as the ADMIN tier of the availability probe publishes it (dates serialize to ISO
@@ -86,6 +90,8 @@ export interface DriverConflictItemModel {
   at: Date;
   kind: LogisticsEventKindModel;
   blocks: LogisticsEventKindModel;
+  /** The client of the order already on the driver's day ("la entrega de María López"). */
+  clientName?: string;
 }
 
 /**

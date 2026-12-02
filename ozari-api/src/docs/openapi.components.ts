@@ -19,6 +19,8 @@ type Response = OpenAPIV3.ResponseObject;
 const EXAMPLE_PASSWORD = "Ex4mple!Secret";
 // The illustrative variant label reused across the variation and order-line schemas.
 const EXAMPLE_VARIANT_LABEL = "Rojo · Redondo";
+/** The illustrative client every order/registry example names. */
+const EXAMPLE_CLIENT_NAME = "María López";
 
 // A schema `$ref` into `#/components/schemas`.
 const schemaRef = (name: string): OpenAPIV3.ReferenceObject => ({
@@ -979,7 +981,7 @@ export const schemas: Record<string, Schema> = {
       clientName: {
         type: "string",
         description: "Decrypted snapshot of the responsible person captured at order time.",
-        example: "María López",
+        example: EXAMPLE_CLIENT_NAME,
       },
       isRegistryClient: {
         type: "boolean",
@@ -1498,7 +1500,7 @@ export const schemas: Record<string, Schema> = {
       eventTypeId: { type: "integer", example: 1 },
       deliveryAt: { type: "string", format: "date-time" },
       pickupAt: { type: "string", format: "date-time", nullable: true },
-      deliveryName: { type: "string", minLength: 2, maxLength: 255, example: "María López" },
+      deliveryName: { type: "string", minLength: 2, maxLength: 255, example: EXAMPLE_CLIENT_NAME },
       deliveryContact: { type: "string", minLength: 2, maxLength: 255, example: "WhatsApp 5555-1234" },
       deliveryAddress: { type: "string", minLength: 5, maxLength: 500, example: "Zona 10, 4a avenida 5-55" },
       deliveryCoords: {
@@ -1646,14 +1648,63 @@ export const schemas: Record<string, Schema> = {
   DriverConflict: {
     type: "object",
     description:
-      "One real overlap on the driver's day: the OTHER order's event (`at`/`kind`) and WHICH of " +
-      "the checked order's own events it blocks — so the form can put the error on the right " +
-      "date input instead of on both. **Admin tier only.**",
+      "One real overlap on the driver's day: the OTHER order's event (`at`/`kind`), WHOSE order it " +
+      "is (`clientName`), and WHICH of the checked order's own events it blocks — so the form can " +
+      "put the error on the right date input instead of on both. **Admin tier only.**",
     properties: {
       orderId: { type: "integer", example: 42 },
       at: { type: "string", format: "date-time" },
       kind: { type: "string", enum: ["DELIVERY", "COLLECTION"], example: "DELIVERY" },
       blocks: { type: "string", enum: ["DELIVERY", "COLLECTION"], example: "COLLECTION" },
+      clientName: {
+        type: "string",
+        description:
+          "The client of the order already on the driver's day — the owner knows orders by " +
+          "client, not by number (\"está con la entrega de María López\").",
+        example: EXAMPLE_CLIENT_NAME,
+      },
+    },
+  },
+  StockHold: {
+    type: "object",
+    description:
+      "One order holding units of a rental STOCK POOL against the requested window — the WHY " +
+      "behind `available`, read from the very rows the count subtracts. **Admin tier only**: a " +
+      "client never learns who rents what. Reasons — by DATES (the held order is booked, not out " +
+      "yet): `OVERLAP` its period overlaps this one; `TURNAROUND_BEFORE` it ends first but its " +
+      "units are still being washed when this delivery needs them; `TURNAROUND_AFTER` it starts " +
+      "after this one ends, but this order's units would still be in the wash. By WHERE the units " +
+      "are (an `OUT` status holds whatever its dates): `ON_ROUTE` on the way to the client; " +
+      "`AT_CLIENT` delivered, not collected; `AWAITING_READY` collected and washing, released only " +
+      "when \"Listo\" is pressed.",
+    required: ["orderId", "clientName", "quantity", "reason"],
+    properties: {
+      orderId: { type: "integer", example: 42 },
+      clientName: { type: "string", example: EXAMPLE_CLIENT_NAME },
+      quantity: {
+        type: "integer",
+        description: "Units of THIS pool the order holds (a shared pool sums its configurations).",
+        example: 20,
+      },
+      reason: {
+        type: "string",
+        enum: [
+          "OVERLAP",
+          "TURNAROUND_BEFORE",
+          "TURNAROUND_AFTER",
+          "ON_ROUTE",
+          "AT_CLIENT",
+          "AWAITING_READY",
+        ],
+        example: "OVERLAP",
+      },
+      overdue: {
+        type: "boolean",
+        description:
+          "Present (true) only when the hold outlived its plan: `AT_CLIENT` past its pickup time, " +
+          "or `AWAITING_READY` past its washing time — the units free up by updating that order.",
+        example: true,
+      },
     },
   },
   DriverAvailability: {
@@ -1695,10 +1746,17 @@ export const schemas: Record<string, Schema> = {
       "current stock for sales, and `null` for a rental with no pickup window yet. For a product " +
       "WITH variants, `available` is the Σ of its variants' (`null` when any is) and `variants` " +
       "carries each pool — unless `sharedStock`: then `available` is the product's ONE pool and " +
-      "every variant reports that same figure (the lines of the product compete for it together).",
+      "every variant reports that same figure (the lines of the product compete for it together). " +
+      "`holds` (Admin tier) explain a rental pool's gap: they sit on the product for a plain or " +
+      "shared-stock product and on each variant for per-variant pools, absent when nothing is held.",
     properties: {
       productId: { type: "integer", example: 3 },
       available: { type: "integer", nullable: true, example: 10 },
+      holds: {
+        type: "array",
+        description: "Largest holder first. Present only for a rental with a window and holders.",
+        items: schemaRef("StockHold"),
+      },
       sharedStock: {
         type: "boolean",
         description: "Present only for a product with variants: whether they share one pool.",
@@ -1712,6 +1770,11 @@ export const schemas: Record<string, Schema> = {
           properties: {
             variantId: { type: "integer", example: 55 },
             available: { type: "integer", nullable: true, example: 6 },
+            holds: {
+              type: "array",
+              description: "This variant's own pool's holders (never on a shared pool's variants).",
+              items: schemaRef("StockHold"),
+            },
           },
         },
       },
@@ -1753,7 +1816,7 @@ export const schemas: Record<string, Schema> = {
       "for the admin. Not a platform account.",
     properties: {
       id: { type: "integer", example: 3 },
-      name: { type: "string", example: "María López" },
+      name: { type: "string", example: EXAMPLE_CLIENT_NAME },
       notes: { type: "string", nullable: true },
       contacts: { type: "array", items: schemaRef("ClientRegistryContact") },
       addresses: { type: "array", items: schemaRef("ClientRegistryAddress") },
@@ -2452,7 +2515,7 @@ export const schemas: Record<string, Schema> = {
       "when none is), 0–10 addresses (optional seeded zone; same single-favorite rule; a walk-in " +
       "may have none and type one per order) and an optional preferred payment method.",
     properties: {
-      name: { type: "string", minLength: 2, maxLength: 255, example: "María López" },
+      name: { type: "string", minLength: 2, maxLength: 255, example: EXAMPLE_CLIENT_NAME },
       notes: { type: "string", nullable: true, maxLength: 500 },
       contacts: {
         type: "array",

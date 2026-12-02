@@ -101,6 +101,8 @@ const DRAFT_KEY = 'modules.panel.formDraft';
 const SKETCH_KEY = 'modules.panel.orderSketch';
 /** The logistics pad's own namespace — a driver conflict never borrows the stock keys. */
 const DKEY = 'modules.panel.orders.driverAvailability';
+/** The "why isn't everything available" card — the stock holds, by client. */
+const HKEY = 'modules.panel.orders.stockHolds';
 
 const rentalProduct: Product = {
   id: 3,
@@ -757,6 +759,84 @@ describe('OrderForm', () => {
     expect(screen.getByRole('button', { name: `${KEY}.actions.addLine` })).toBeDisabled();
   }, 20000);
 
+  it('explains WHO holds the missing units and WHY, by client — even for a line it removed', async () => {
+    const user = userEvent.setup({ delay: null });
+    const { container, navigateTo } = renderForm();
+    const card = (): HTMLElement | null => screen.queryByRole('region', { name: `${HKEY}.title` });
+    await user.click(screen.getByRole('button', { name: `${KEY}.actions.addLine` }));
+    await pickProduct(user, container, 0, '3');
+    await user.type(byId(container, 'order-line-quantity-0'), '10');
+    await user.click(screen.getByRole('button', { name: `${KEY}.actions.addLine` }));
+    await pickProduct(user, container, 1, '4');
+    await user.type(byId(container, 'order-line-quantity-1'), '10');
+    setDateTime(byId(container, 'order-delivery-at'), '2026-08-01T14:00');
+    setDateTime(byId(container, 'order-pickup-at'), '2026-08-02T15:00');
+    await waitForFullProbe();
+    expect(card()).toBeNull();
+
+    // The chairs fit (10 of 12), but two other orders hold the rest — worth knowing before the
+    // client asks for more. The cups are gone for this window: the line is removed.
+    act(() =>
+      availabilityHandlers().onSuccess({
+        data: {
+          data: {
+            availability: [
+              {
+                productId: 3,
+                available: 12,
+                holds: [
+                  { orderId: 77, clientName: 'Juan Pérez', quantity: 20, reason: 'OVERLAP' },
+                  { orderId: 78, clientName: 'Ana Gómez', quantity: 8, reason: 'AT_CLIENT', overdue: true },
+                ],
+              },
+              { productId: 4, available: 0 },
+            ],
+          },
+        },
+      }),
+    );
+    await waitFor(() => expect(byId(container, 'order-line-product-1')).toBeNull());
+    const region = card() as HTMLElement;
+    expect(within(region).getByText('Juan Pérez')).toBeInTheDocument();
+    expect(within(region).getByText('Ana Gómez')).toBeInTheDocument();
+    expect(within(region).getByText(`${HKEY}.reasons.OVERLAP`, { exact: false })).toBeInTheDocument();
+    expect(within(region).getByText(`${HKEY}.overdue.AT_CLIENT`, { exact: false })).toBeInTheDocument();
+    // The removed cups keep their reason — no booking holds them, the shelf is simply that low.
+    // (The watched lines drop the removed row a render after its DOM does — hence the async find.)
+    expect(await within(region).findByText(`${HKEY}.removed`, { exact: false })).toBeInTheDocument();
+    expect(within(region).getByText('Vasos')).toBeInTheDocument();
+    expect(within(region).getByText(`${HKEY}.noHolds`)).toBeInTheDocument();
+
+    // A second probe for the SAME window that empties the chairs too keeps both removals.
+    act(() => availabilityHandlers().onSuccess(availabilityResponse([{ productId: 3, available: 0 }, { productId: 4, available: 0 }])));
+    await waitFor(() => expect(byId(container, 'order-line-product-0')).toBeNull());
+    await waitFor(() =>
+      expect(within(card() as HTMLElement).getAllByText(`${HKEY}.removed`, { exact: false })).toHaveLength(2),
+    );
+    expect(within(card() as HTMLElement).getByText('Silla plegable')).toBeInTheDocument();
+    expect(within(card() as HTMLElement).getByText('Vasos')).toBeInTheDocument();
+
+    // The holder can be opened straight from the card.
+    act(() =>
+      availabilityHandlers().onSuccess({
+        data: {
+          data: {
+            availability: [
+              { productId: 3, available: 0, holds: [{ orderId: 77, clientName: 'Juan Pérez', quantity: 20, reason: 'OVERLAP' }] },
+              { productId: 4, available: 0 },
+            ],
+          },
+        },
+      }),
+    );
+    await user.click(within(card() as HTMLElement).getByRole('button', { name: `${HKEY}.viewOrder` }));
+    expect(navigateTo).toHaveBeenCalledWith('/panel/pedidos/77');
+
+    // A new window is a new question: what was removed for the OLD dates stops being explained.
+    setDateTime(byId(container, 'order-delivery-at'), '2026-08-05T14:00');
+    await waitFor(() => expect(card()).toBeNull());
+  }, 30000);
+
   it('offers a product whose availability is UNKNOWN — unknown is not zero', async () => {
     // A rental with no pickup chosen yet, or a product carrying no baseline, answers `undefined`.
     // Treating that as sold out would hide half the catalogue until the dates are filled in, which
@@ -889,7 +969,10 @@ describe('OrderForm', () => {
           selfOverlap: false,
           driverName: 'Ana Ruiz',
           conflicts: [
+            // The same order clashing twice (its delivery AND its collection) is ONE link. (The
+            // first carries no name — an older payload — and still words a sentence, never "undefined".)
             { orderId: 42, at: new Date('2026-08-01T14:30:00').toISOString(), kind: 'DELIVERY', blocks: 'DELIVERY' },
+            { orderId: 42, at: new Date('2026-08-02T15:20:00').toISOString(), kind: 'COLLECTION', blocks: 'COLLECTION', clientName: 'Juan Pérez' },
           ],
         }),
       ),
@@ -899,11 +982,13 @@ describe('OrderForm', () => {
     // message lands on the DATE (never on a line's quantity — that is the stock conflict's field)
     // and the save is blocked before it can be refused.
     await user.click(screen.getByRole('button', { name: `${KEY}.actions.submit` }));
-    expect(await screen.findByText(`${DKEY}.conflict`)).toBeInTheDocument();
+    expect((await screen.findAllByText(`${DKEY}.conflict`)).length).toBeGreaterThan(0);
     expect(createOrder).not.toHaveBeenCalled();
 
-    // …and the admin can go look at the order that is in the way.
-    await user.click(screen.getByRole('button', { name: `${DKEY}.viewOrder` }));
+    // …and the admin can go look at the order that is in the way — named by its CLIENT, once.
+    const links = screen.getAllByRole('button', { name: `${DKEY}.viewClientOrder` });
+    expect(links).toHaveLength(1);
+    await user.click(links[0]);
     expect(navigateTo).toHaveBeenCalledWith('/panel/pedidos/42');
   }, 20000);
 
@@ -969,13 +1054,15 @@ describe('OrderForm', () => {
             at: new Date('2026-08-01T14:30:00').toISOString(),
             kind: 'DELIVERY',
             blocks: 'DELIVERY',
+            clientName: 'Juan Pérez',
             driverName: 'Ana Ruiz',
             gapMinutes: 60,
           },
         }),
       ),
     );
-    // The server's own sentence, not "revisa los datos": it knows who, when and what gap it enforces.
+    // The server's own sentence, not "revisa los datos": it knows who, whose order, when and what
+    // gap it enforces.
     expect(await screen.findByText(`${DKEY}.saveConflict`)).toBeInTheDocument();
 
     // A payload without the name still words a sentence (blank rather than "undefined").

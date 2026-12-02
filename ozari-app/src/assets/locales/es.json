@@ -1025,15 +1025,46 @@
           "successToast": "Los cambios del pedido se guardaron correctamente."
         },
         "driverAvailability": {
-          "conflict": "Ese horario se cruza con otro evento de {{driver}} ({{time}}).",
+          "conflict": "Ese horario se cruza con la {{event}} de {{client}}, a cargo de {{driver}} ({{time}}).",
           "selfOverlap": "La entrega y la recolección de este pedido están demasiado cerca. Deja al menos {{gap}} entre ambas.",
-          "saveConflict": "No fue posible guardar: {{driver}} ya tiene un evento el {{time}}. Debe haber al menos {{gap}} entre entregas y recolecciones.",
+          "saveConflict": "No fue posible guardar: {{driver}} tiene la {{event}} de {{client}} el {{time}}. Debe haber al menos {{gap}} entre entregas y recolecciones.",
           "saveSelfOverlap": "No fue posible guardar: deja al menos {{gap}} entre la entrega y la recolección de este pedido.",
           "viewOrder": "Ver pedido",
+          "viewClientOrder": "Ver pedido de {{client}}",
+          "eventKind": {
+            "DELIVERY": "entrega",
+            "COLLECTION": "recolección"
+          },
           "gapHours_one": "1 hora",
           "gapHours_other": "{{count}} horas",
           "gapMinutes_one": "1 minuto",
           "gapMinutes_other": "{{count}} minutos"
+        },
+        "stockHolds": {
+          "title": "Disponibilidad para estas fechas",
+          "description": "Qué pedidos tienen unidades de estos productos y por qué. Puedes crear el pedido con lo que esté libre.",
+          "available_one": "{{count}} disponible",
+          "available_other": "{{count}} disponibles",
+          "short_one": "solo {{available}} disponibles (pides {{count}})",
+          "short_other": "solo {{available}} disponibles (pides {{count}})",
+          "removed_one": "sin unidades libres; se quitó del pedido (pedías {{count}})",
+          "removed_other": "sin unidades libres; se quitó del pedido (pedías {{count}})",
+          "noHolds": "Ningún pedido lo ocupa en estas fechas: es todo lo que hay en inventario.",
+          "units_one": "{{count}} unidad",
+          "units_other": "{{count}} unidades",
+          "reasons": {
+            "OVERLAP": "sus fechas se cruzan con las de este pedido",
+            "TURNAROUND_BEFORE": "termina antes, pero sigue en lavado cuando este pedido se entrega",
+            "TURNAROUND_AFTER": "empieza después, pero las de este pedido seguirían en lavado",
+            "ON_ROUTE": "va en camino al cliente",
+            "AT_CLIENT": "siguen con el cliente",
+            "AWAITING_READY": "ya se recolectaron y están en lavado; se liberan al marcar Listo"
+          },
+          "overdue": {
+            "AT_CLIENT": "(la recolección ya pasó y no se ha marcado)",
+            "AWAITING_READY": "(el tiempo de lavado ya pasó: falta marcar Listo)"
+          },
+          "viewOrder": "Ver pedido"
         },
         "advance": {
           "title": "Mover pedido a “{{status}}”",
