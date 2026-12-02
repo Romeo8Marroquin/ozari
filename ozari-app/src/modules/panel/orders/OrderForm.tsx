@@ -64,10 +64,14 @@ import ContactChannelIcon from './ContactChannelIcon';
 import type {
   ClientRegistry,
   DriverAvailability,
+  DriverConflict,
   OrderDetail,
   OrderLogisticsConflictData,
   OrderStockConflictItem,
+  StockHold,
 } from './order.types';
+import { holdsMapFrom, stockConflictEntries, type RemovedPair } from './orderHolds';
+import OrderStockConflicts from './OrderStockConflicts';
 import { formatDateTime } from './orderDayGroups';
 import {
   applyDiscount,
@@ -395,6 +399,16 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
   // the picker annotations + the line reconciliation; empty until a valid delivery date is set.
   // Keyed by `stockKey(productId, variantId)`: each product's own amount AND each variation's.
   const [availability, setAvailability] = useState<Map<string, number | null>>(new Map());
+  // WHO holds each pool's other units for the window, and WHY (the same probe, Admin tier) — keyed
+  // by pool like `availability`, it feeds the "why isn't everything available" card.
+  const [holds, setHolds] = useState<Map<string, StockHold[]>>(new Map());
+  // The pairs the reconcile REMOVED (nothing left for the window), tagged with the window they were
+  // removed for: their line is gone, so without this their reason would vanish with them. A new
+  // window is a new question, so a changed window simply stops showing them (derived, never cleared).
+  const [removedPairs, setRemovedPairs] = useState<{ window: string; pairs: RemovedPair[] }>({
+    window: '',
+    pairs: [],
+  });
   // Whether the assigned DRIVER can be there — the other half of the same probe. Stored WITH the
   // window+assignee it answers, so a changed date invalidates it by derivation (below) instead of
   // by a clearing effect: the answer stops applying the instant the question changes, not 400ms
@@ -439,8 +453,15 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
   // depend on nothing but `t` and never have to be rebuilt as probes come and go.
   const driverMessages = useMemo(
     () => ({
-      conflict: (driverName: string, at: string): string =>
-        t(`${DKEY}.conflict`, { driver: driverName, time: formatDateTime(at) }),
+      // WHOSE order the driver is busy with, and with which of its events — the owner knows an
+      // order by its client, never by its number.
+      conflict: (conflict: DriverConflict, driverName: string): string =>
+        t(`${DKEY}.conflict`, {
+          event: t(`${DKEY}.eventKind.${conflict.kind}`),
+          client: conflict.clientName ?? '',
+          driver: driverName,
+          time: formatDateTime(conflict.at),
+        }),
       selfOverlap: (gapMinutes: number): string =>
         t(`${DKEY}.selfOverlap`, { gap: gapText(gapMinutes) }),
     }),
@@ -819,12 +840,14 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
   // `setValue`/`lines.remove` are memoized; `productsById` is a `useMemo`), so the fetch effect below
   // that depends on it never re-fires spuriously.
   const reconcileAvailability = useCallback(
-    (map: Map<string, number | null>): void => {
+    (map: Map<string, number | null>, windowKey: string): void => {
       const current = getValues('lines');
       // Capture each change as structured data (name + old → new) so the toast can lay them out one
       // per line. Iterate bottom-up so the toast reads top-down once reversed.
       const adjusted: { name: string; from: number; to: number }[] = [];
       const removed: string[] = [];
+      // What was removed, as PAIRS — the stock card keeps explaining why they are gone.
+      const removedNow: RemovedPair[] = [];
       // A line already sliding out (an earlier probe emptied it) is gone as far as this one cares.
       /* v8 ignore next -- `?.id ?? ''`: RHF keeps one field per value */
       const leaving = (index: number): boolean => leavingLines.current.has(latestLineFields.current[index]?.id ?? '');
@@ -866,10 +889,19 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
           /* v8 ignore next -- `?.id ?? ''`: RHF keeps one field per value */
           removeLine(latestLineFields.current[index]?.id ?? '');
           removed.push(name);
+          removedNow.push({ productId: line.productId, variantId: line.variantId ?? null, quantity: qty });
         } else {
           setValue(`lines.${index}.quantity`, String(available), { shouldValidate: true });
           adjusted.push({ name, from: qty, to: available });
         }
+      }
+      if (removedNow.length > 0) {
+        // Merged into what this SAME window already removed (a later probe — an assignee change —
+        // must not forget an earlier removal); a different window starts over.
+        setRemovedPairs((prev) => ({
+          window: windowKey,
+          pairs: [...(prev.window === windowKey ? prev.pairs : []), ...removedNow.reverse()],
+        }));
       }
       if (adjusted.length === 0 && removed.length === 0) return;
       // Reverse back to natural top-to-bottom order (we walked the lines bottom-up), then build a
@@ -917,12 +949,14 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
         },
         {
           onSuccess: (response) => {
-            const map = availabilityMapFrom(response.data.data?.availability ?? []);
+            const list = response.data.data?.availability ?? [];
+            const map = availabilityMapFrom(list);
             setAvailability(map);
+            setHolds(holdsMapFrom(list));
             // Adjusting the picked lines is a WRITE to the admin's form, so it happens only where
             // the cap is real. Editing an order that reserves nothing must never see its historical
             // quantities quietly reduced to today's shelf.
-            if (enforcesStock) reconcileAvailability(map);
+            if (enforcesStock) reconcileAvailability(map, `${deliveryAt}|${pickupAt}`);
             // Tagged with the question it answers, so a window changed mid-flight discards it.
             setDriverAnswer({ signature: probeSignature, value: response.data.data?.driver });
           },
@@ -987,6 +1021,8 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
     }
     if (payload?.driverConflict) {
       return t(`${DKEY}.saveConflict`, {
+        event: t(`${DKEY}.eventKind.${payload.driverConflict.kind}`),
+        client: payload.driverConflict.clientName ?? '',
         driver: payload.driverConflict.driverName ?? '',
         time: formatDateTime(payload.driverConflict.at),
         gap: gapText(payload.driverConflict.gapMinutes),
@@ -1204,9 +1240,25 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
     if (fee != null) setValue('deliveryAmount', String(fee), { shouldValidate: true });
   };
 
-  // The order the driver's day is already taken by, if any — the one thing the admin may want to
-  // open. Absent for a self-overlap: there is no other order to look at, only two dates to move.
-  const clashingOrderId = driver?.conflicts?.[0]?.orderId;
+  // The orders the driver's day is already taken by — the thing the admin may want to open, one
+  // link per ORDER (its delivery and its collection can both clash), named by its client. Empty for
+  // a self-overlap: there is no other order to look at, only two dates to move.
+  const clashingOrders = [
+    ...new Map((driver?.conflicts ?? []).map((conflict) => [conflict.orderId, conflict.clientName])),
+  ];
+
+  // The "why isn't everything available" card: every pool the order touches that has something to
+  // explain. Only where the cap is real — an order that reserves nothing has nothing to explain.
+  const windowKey = `${deliveryAt}|${pickupAt}`;
+  const stockEntries = enforcesStock
+    ? stockConflictEntries(
+        lineValues,
+        removedPairs.window === windowKey ? removedPairs.pairs : [],
+        availability,
+        holds,
+        productsById,
+      )
+    : [];
 
   // Every (product, variation) PAIR a line already holds — a line's identity. A product without
   // variations is its own single pair (`stockKey(id)`).
@@ -1541,16 +1593,24 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
                     </Collapse>
                     </div>
                     {/* The date fields already carry the message; this only offers the way OUT of
-                        it — the admin can look at the order that is in the way. Rendered only for
-                        a real conflict with an order (a self-overlap has nothing to open). */}
-                    {clashingOrderId !== undefined && (
-                      <button
-                        type="button"
-                        onClick={() => panelNavigate(`/panel/pedidos/${clashingOrderId}`)}
-                        className="reveal-item self-start rounded-chip px-2 py-1 text-sm font-medium text-charcoal/70 underline decoration-charcoal/30 underline-offset-4 transition-[color,background-color] duration-150 hover:bg-charcoal/[0.04] hover:text-charcoal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-magenta"
-                      >
-                        {t(`${DKEY}.viewOrder`)}
-                      </button>
+                        it — the admin can look at the orders that are in the way, each named by
+                        its client. Rendered only for a real conflict with an order (a
+                        self-overlap has nothing to open). */}
+                    {clashingOrders.length > 0 && (
+                      <div className="reveal-item flex flex-wrap gap-x-2 gap-y-1">
+                        {clashingOrders.map(([orderId, clientName]) => (
+                          <button
+                            key={orderId}
+                            type="button"
+                            onClick={() => panelNavigate(`/panel/pedidos/${orderId}`)}
+                            className="rounded-chip px-2 py-1 text-left text-sm font-medium text-charcoal/70 underline decoration-charcoal/30 underline-offset-4 transition-[color,background-color] duration-150 hover:bg-charcoal/[0.04] hover:text-charcoal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-magenta"
+                          >
+                            {clientName
+                              ? t(`${DKEY}.viewClientOrder`, { client: clientName })
+                              : t(`${DKEY}.viewOrder`)}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </SectionReveal>
@@ -1730,6 +1790,13 @@ const OrderForm: React.FC<OrderFormProps> = ({ mode = 'create', order }) => {
                         {t(`${KEY}.actions.addLine`)}
                       </Button>
                     </div>
+                    {/* WHY the figures are what they are: which orders (by client) hold the other
+                        units for these dates and for what reason. Informative — the order can still
+                        be created with whatever is free. */}
+                    <OrderStockConflicts
+                      entries={stockEntries}
+                      onViewOrder={(orderId) => panelNavigate(`/panel/pedidos/${orderId}`)}
+                    />
                   </div>
                 </SectionReveal>
               </Section>

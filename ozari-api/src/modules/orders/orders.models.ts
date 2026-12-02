@@ -9,6 +9,7 @@ import type {
   OrderActionModel,
   PipelineProgressModel,
 } from "./lifecycle/lifecycle.models.js";
+import type { StockHoldModel } from "./holds/holds.models.js";
 import type { DriverAvailabilityModel } from "./logistics/logistics.models.js";
 
 /**
@@ -526,8 +527,16 @@ export interface ProductAvailabilityModel {
   /** Present only for a product with variants: true = its variants SHARE one pool (each reports
    *  it, and `available` is that pool, not a sum) — the form caps the SUM of its lines. */
   sharedStock?: boolean;
-  /** Per ACTIVE variant, same rules — present only for a product with variants. */
-  variants?: { variantId: number; available: number | null }[];
+  /** Per ACTIVE variant, same rules — present only for a product with variants. A variant's own
+   *  pool carries its own `holds`; a SHARED pool's holds sit on the product instead. */
+  variants?: { variantId: number; available: number | null; holds?: StockHoldModel[] }[];
+  /**
+   * **Admin tier** — WHO holds this product's pool against the window and WHY (`projectStockHolds`):
+   * the explanation of the gap between the fleet and `available`, read from the very rows the count
+   * subtracts. Present for a rental with a window whose pool is the product's own (no variants, or
+   * `sharedStock`), and only when something is held.
+   */
+  holds?: StockHoldModel[];
 }
 
 export interface OrderAvailabilityResponseModel {

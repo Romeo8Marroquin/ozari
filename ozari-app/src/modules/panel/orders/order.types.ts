@@ -450,6 +450,33 @@ export interface OrderAvailabilityBody {
   excludeOrderId?: number;
 }
 
+/**
+ * WHY a held order's units are not free for the window:
+ * - by DATES (booked, not out yet): `OVERLAP` its period overlaps; `TURNAROUND_BEFORE` it ends first
+ *   but its units are still in the wash when this delivery needs them; `TURNAROUND_AFTER` it starts
+ *   after this order ends, but THIS order's units would still be in the wash;
+ * - by WHERE the units are (out of the warehouse, whatever the dates): `ON_ROUTE` on the way;
+ *   `AT_CLIENT` delivered, not collected; `AWAITING_READY` collected and washing until "Listo".
+ */
+export type StockHoldReason =
+  | 'OVERLAP'
+  | 'TURNAROUND_BEFORE'
+  | 'TURNAROUND_AFTER'
+  | 'ON_ROUTE'
+  | 'AT_CLIENT'
+  | 'AWAITING_READY';
+
+/** One order holding units of a stock pool against the probed window — the WHY behind the figure.
+ *  Admin tier: named by CLIENT, the way the owner knows an order. */
+export interface StockHold {
+  orderId: number;
+  clientName: string;
+  quantity: number;
+  reason: StockHoldReason;
+  /** The hold outlived its plan (a collection never marked, a "Listo" never pressed). */
+  overdue?: boolean;
+}
+
 /** One product's availability for the window: rentals = fleet minus held, sales = stock, `null` = a
  *  rental with no pickup window yet. */
 export interface ProductAvailability {
@@ -458,12 +485,16 @@ export interface ProductAvailability {
   available: number | null;
   /** Present for a product with variations — each one's own takeable amount for the window. */
   variants?: VariantAvailability[];
+  /** Who holds the product's POOL and why — on the product for a plain or shared-stock product. */
+  holds?: StockHold[];
 }
 
 /** One variation's takeable amount for the window (same `null` meaning as the product's). */
 export interface VariantAvailability {
   variantId: number;
   available: number | null;
+  /** Who holds THIS variation's own pool (never set on a shared pool's variations). */
+  holds?: StockHold[];
 }
 
 /** Which physical act a logistics event is. */
@@ -479,6 +510,8 @@ export interface DriverConflict {
   at: string;
   kind: LogisticsEventKind;
   blocks: LogisticsEventKind;
+  /** WHOSE order the driver is busy with — the copy names the client, never an order number. */
+  clientName?: string;
 }
 
 /**

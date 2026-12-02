@@ -1,6 +1,7 @@
 import type { ResolverResult } from 'react-hook-form';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Product, ProductVariant } from '../products/product.types';
+import type { DriverConflict } from './order.types';
 import {
   appendDiscountCeilingError,
   appendDriverConflictErrors,
@@ -502,14 +503,16 @@ describe('gapLabelKey', () => {
 describe('appendDriverConflictErrors', () => {
   const base = (): ResolverResult<CreateOrderFormType> => ({ values: {}, errors: {} });
   const messages = {
-    conflict: (driverName: string, at: string) => `busy ${driverName} ${at}`,
+    conflict: (clash: DriverConflict, driverName: string) =>
+      `busy ${driverName} ${clash.clientName ?? ''} ${clash.at}`,
     selfOverlap: (gapMinutes: number) => `apart ${gapMinutes}`,
   };
-  const conflict = (blocks: 'DELIVERY' | 'COLLECTION') => ({
+  const conflict = (blocks: 'DELIVERY' | 'COLLECTION'): DriverConflict => ({
     orderId: 42,
     at: '2026-08-01T14:30:00.000Z',
     kind: 'DELIVERY' as const,
     blocks,
+    clientName: 'María López',
   });
   const fieldErrors = (result: ResolverResult<CreateOrderFormType>) =>
     result.errors as Record<string, { message?: string } | undefined>;
@@ -528,7 +531,8 @@ describe('appendDriverConflictErrors', () => {
       base(),
       messages,
     );
-    expect(fieldErrors(onPickup)['pickupAt']?.message).toBe('busy Ana 2026-08-01T14:30:00.000Z');
+    // The message is worded from the clash itself — WHOSE order (its client) and when.
+    expect(fieldErrors(onPickup)['pickupAt']?.message).toBe('busy Ana María López 2026-08-01T14:30:00.000Z');
     expect(fieldErrors(onPickup)['deliveryAt']).toBeUndefined();
 
     const onDelivery = appendDriverConflictErrors(
@@ -576,7 +580,7 @@ describe('appendDriverConflictErrors', () => {
       messages,
     );
     expect(fieldErrors(out)['pickupAt']?.message).toBe('apart 0');
-    expect(fieldErrors(out)['deliveryAt']?.message).toBe('busy  2026-08-01T14:30:00.000Z');
+    expect(fieldErrors(out)['deliveryAt']?.message).toBe('busy  María López 2026-08-01T14:30:00.000Z');
   });
 });
 

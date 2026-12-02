@@ -188,6 +188,7 @@ export function refineConflicts(
             at: theirs.at,
             kind: theirs.kind,
             blocks: ours.kind,
+            ...(candidate.clientName !== undefined && { clientName: candidate.clientName }),
           });
         }
       }
@@ -213,14 +214,16 @@ export function selfOverlap(
   );
 }
 
-/** The candidate SELECT — the raw event columns, the ACTUALS the occupancy rule reads, and the
- *  driver's encrypted name so a conflict can say WHO is already busy without a second query. */
+/** The candidate SELECT — the raw event columns, the ACTUALS the occupancy rule reads, the driver's
+ *  encrypted name so a conflict can say WHO is already busy, and the order's client snapshot so it
+ *  can say with WHOSE delivery — all without a second query. */
 const candidateSelect = {
   id: true,
   deliveryAt: true,
   pickupAt: true,
   deliveredAt: true,
   collectedAt: true,
+  deliveryNameKms: true,
   assignedUser: { select: { fullNameKms: true } },
 } satisfies Prisma.ServiceSelect;
 
@@ -250,8 +253,13 @@ export async function findDriverConflicts(
   const named = candidates
     .map((candidate) => candidate.assignedUser)
     .find((user) => user !== null);
+  // Decrypted per candidate BEFORE refining — the refinement stays a pure function over plain rows.
+  const withClients = candidates.map((candidate) => ({
+    ...candidate,
+    clientName: decryptKms(candidate.deliveryNameKms),
+  }));
   return {
-    conflicts: refineConflicts(candidates, events, options.gapMinutes),
+    conflicts: refineConflicts(withClients, events, options.gapMinutes),
     driverName: named ? decryptKms(named.fullNameKms) : undefined,
   };
 }
@@ -343,6 +351,7 @@ export function projectDriverAvailability(
       at: conflict.at,
       kind: conflict.kind,
       blocks: conflict.blocks,
+      ...(conflict.clientName !== undefined && { clientName: conflict.clientName }),
     })),
     ...(input.driverName !== undefined && { driverName: input.driverName }),
   };

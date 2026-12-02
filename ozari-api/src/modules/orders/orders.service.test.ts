@@ -608,6 +608,19 @@ describe("buildRentedInWindowWhere", () => {
     });
   });
 
+  it("keeps THIS order's washing period clear of a booking that delivers right after it", () => {
+    // The other side of the same rule: this order's chairs come back at 10:00 and are washed until
+    // 12:00, so an existing booking delivering at 11:00 would get chairs still in the wash. An order
+    // created AHEAD of an existing booking used to pass this, eating that booking's washing time.
+    const where = buildRentedInWindowWhere([3], start, end, SEEDED_HOLDING_IDS, {
+      turnaroundMinutes: 120,
+    });
+    const windowBranch = (where.service as { OR: Array<Record<string, unknown>> }).OR[1];
+    expect(windowBranch).toMatchObject({
+      serviceStart: { lt: new Date("2026-08-02T12:00:00Z") },
+    });
+  });
+
   it("an unconfigured machine (no holding statuses) simply matches nothing", () => {
     const where = buildRentedInWindowWhere(
       [3],

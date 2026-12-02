@@ -686,7 +686,9 @@ create/update validator — "unassigned" is deleted rather than modelled.
 - `assertDriverAvailable` runs inside the create/update transaction, after the product locks and
   before any write. It throws `OrderSelfOverlapError` or `OrderDriverConflictError`, both `409`s with
   **their own payloads**: `data.selfOverlap` (`{ gapMinutes }`) and `data.driverConflict`
-  (`{ orderId, at, kind, blocks, driverName, gapMinutes }`). ⚠️ **Never reuse `data.conflicts`** —
+  (`{ orderId, at, kind, blocks, clientName, driverName, gapMinutes }` — `clientName` is the clashing
+  order's delivery-name snapshot: the owner knows an order by its CLIENT, so every conflict copy says
+  "la entrega de María López", never an order number). ⚠️ **Never reuse `data.conflicts`** —
   that is the STOCK shape and it lands on a line's quantity input. "We don't have the units" and "we
   can't be there" are different problems with different fixes: the driver one lands on the **delivery
   / pickup date inputs** (`blocks` says which) plus the banner, under
@@ -699,7 +701,21 @@ create/update validator — "unassigned" is deleted rather than modelled.
   `{ available }` and nothing else**. On the frontend the answer is stored WITH the window + assignee
   it answers (`probeSignature`) so a stale answer stops applying by derivation the instant a date
   changes, and it is layered into the resolver (`appendDriverConflictErrors`, the
-  `appendLineAvailabilityErrors` pattern) so it survives every revalidation.
+  `appendLineAvailabilityErrors` pattern) so it survives every revalidation. Below the dates, one
+  "Ver pedido de {{client}}" link per clashing ORDER (its delivery and collection may both clash).
+- **Stock HOLDS — the "why" behind a rental figure (owner, 2026-12-02; `orders/holds/`).** The probe
+  reads the held LINES (`heldLineSelect`, never a bare `groupBy`) so ONE query gives both the count and
+  its explanation: each rental pool carries `holds` — `{ orderId, clientName, quantity, reason,
+  overdue? }`, on the product for a plain/shared pool and on each variant for per-variant pools.
+  `classifyHold` reads the status FLAG then the ACTUALS: `WINDOW` → `OVERLAP` / `TURNAROUND_BEFORE`
+  (the other order's washing) / `TURNAROUND_AFTER` (this order's washing); `OUT` → `ON_ROUTE` /
+  `AT_CLIENT` / `AWAITING_READY` (washing until "Listo"); `overdue` = a collection never marked or a
+  "Listo" never pressed. Shaped ONLY by `projectStockHolds` (Admin; anyone else gets nothing — never
+  another client's name). The form shows them in `OrderStockConflicts` at the foot of the Productos
+  card (`stockConflictEntries`): every pool with holds, every pool the order is short on (no holds ⇒
+  "es todo lo que hay"), and every pair the reconcile REMOVED for the current window (its line is
+  gone, so `removedPairs` keeps the reason, tagged with the window — a new window drops it by
+  derivation). Informative only: the order is still created with whatever is free.
 - The block is also **exactly the `.ics` event** (`DTSTART = at − padBefore`).
 
 ---

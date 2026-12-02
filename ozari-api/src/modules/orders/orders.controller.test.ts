@@ -441,7 +441,31 @@ const driverEvent = (
   pickupAt: pickupAt === null ? null : new Date(pickupAt),
   deliveredAt: performed.deliveredAt ? new Date(performed.deliveredAt) : null,
   collectedAt: performed.collectedAt ? new Date(performed.collectedAt) : null,
+  deliveryNameKms: encryptKms("Juan Pérez"),
   assignedUser: { fullNameKms: encryptKms("Ana Ruiz") },
+});
+
+/** One held rental LINE, as the availability probe's `serviceDetail.findMany` selects it — a
+ *  booked order (status 1, the seeded WINDOW hold) whose dates overlap the probed window. */
+const heldLine = (
+  productId: number,
+  quantity: number,
+  variantId: number | null = null,
+  service: { id?: number; client?: string } = {},
+) => ({
+  productId,
+  variantId,
+  quantity,
+  service: {
+    id: service.id ?? 77,
+    serviceStatusId: 1,
+    serviceStart: new Date("2026-08-01T10:00:00.000Z"),
+    serviceEnd: new Date("2026-08-01T20:00:00.000Z"),
+    pickupAt: new Date("2026-08-01T20:00:00.000Z"),
+    deliveredAt: null,
+    collectedAt: null,
+    deliveryNameKms: encryptKms(service.client ?? "Juan Pérez"),
+  },
 });
 
 type TxOverrides = {
@@ -700,6 +724,8 @@ describe("createOrder", () => {
           at: new Date("2026-08-01T14:30:00.000Z"),
           kind: "DELIVERY",
           blocks: "DELIVERY",
+          // WHOSE delivery the driver is busy with — the owner knows orders by client.
+          clientName: "Juan Pérez",
           driverName: "Ana Ruiz",
           gapMinutes: 60,
         },
@@ -1522,6 +1548,7 @@ describe("updateOrder", () => {
           at: new Date("2026-08-01T14:20:00.000Z"),
           kind: "COLLECTION",
           blocks: "DELIVERY",
+          clientName: "Juan Pérez",
           driverName: "Ana Ruiz",
           gapMinutes: 60,
         },
@@ -1861,31 +1888,42 @@ describe("getOrderAvailability", () => {
   const window = { deliveryAt: new Date("2026-08-01T14:00:00.000Z"), pickupAt: new Date("2026-08-02T10:00:00.000Z") };
 
   it("computes availability: sale = stock; rental = fleet minus what's held in the window", async () => {
-    const groupBy = vi.fn().mockResolvedValue([
-      { productId: 3, variantId: null, _sum: { quantity: 20 } }, // 30 - 20 = 10
-      { productId: 6, variantId: null, _sum: { quantity: null } }, // null sum → 8 - 0 = 8
+    const heldFindMany = vi.fn().mockResolvedValue([
+      // Two orders on the same chairs: 15 + 5 = 20 held → 30 - 20 = 10.
+      heldLine(3, 15, null, { id: 77, client: "Juan Pérez" }),
+      heldLine(3, 5, null, { id: 78, client: "Ana Gómez" }),
     ]);
     (getPrismaClient as Mock).mockResolvedValue({
       product: {
         findMany: vi.fn().mockResolvedValue([
           { id: 3, quantity: 30, productBusinessTypeId: 1, variants: [] }, // rental, held
           { id: 5, quantity: 15, productBusinessTypeId: 1, variants: [] }, // rental, none held → 15
-          { id: 6, quantity: 8, productBusinessTypeId: 1, variants: [] }, // rental, null-sum row → 8
           { id: 4, quantity: 120, productBusinessTypeId: 2, variants: [] }, // sale → stock
         ]),
       },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: heldFindMany },
       // The probe answers with the same clock rules the create enforces (washing included).
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
     });
-    await getOrderAvailability(availabilityReq({ ...window, productIds: [3, 5, 6, 4] }), {} as Response);
+    await getOrderAvailability(availabilityReq({ ...window, productIds: [3, 5, 4] }), {} as Response);
 
-    expect(groupBy).toHaveBeenCalled();
+    // ONE read gives the count and its explanation — the held lines with their orders.
+    expect(heldFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ service: expect.anything() }) }),
+    );
     const data = successData<OrderAvailabilityResponseModel>();
     expect(data.availability).toEqual([
-      { productId: 3, available: 10 },
+      {
+        productId: 3,
+        available: 10,
+        // WHO has the other 20 and WHY — by client, largest first (Admin tier).
+        holds: [
+          { orderId: 77, clientName: "Juan Pérez", quantity: 15, reason: "OVERLAP" },
+          { orderId: 78, clientName: "Ana Gómez", quantity: 5, reason: "OVERLAP" },
+        ],
+      },
+      // Nothing held → no `holds` at all.
       { productId: 5, available: 15 },
-      { productId: 6, available: 8 },
       { productId: 4, available: 120 },
     ]);
     // No assignee in the body ⇒ no driver block at all: the form has nothing to say until the
@@ -1905,16 +1943,15 @@ describe("getOrderAvailability", () => {
     } = { deliveredAt: null, collectedAt: null, cancelledAt: null },
   ) => {
     const findMany = vi.fn().mockResolvedValue(candidates);
-    const groupBy = vi.fn().mockResolvedValue([]);
     (getPrismaClient as Mock).mockResolvedValue({
       product: {
         findMany: vi.fn().mockResolvedValue([{ id: 4, quantity: 120, productBusinessTypeId: 2, variants: [] }]),
       },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: vi.fn().mockResolvedValue([]) },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
       service: { findMany, findUnique: vi.fn().mockResolvedValue(editing) },
     });
-    return { findMany, groupBy };
+    return { findMany };
   };
 
   it("answers the DRIVER half when an assignee is sent — scoped to that person's day", async () => {
@@ -1940,6 +1977,8 @@ describe("getOrderAvailability", () => {
           at: new Date("2026-08-01T14:30:00.000Z"),
           kind: "DELIVERY",
           blocks: "DELIVERY",
+          // ...and WHOSE order the driver is busy with, so the form names the client.
+          clientName: "Juan Pérez",
         },
       ],
       // The probe names the driver too, so its copy and the save's 409 read the same.
@@ -1948,13 +1987,13 @@ describe("getOrderAvailability", () => {
   });
 
   it("an EDIT asks the SAME question the save asks — its own units and blocks excluded", async () => {
-    const groupBy = vi.fn().mockResolvedValue([]);
+    const heldFindMany = vi.fn().mockResolvedValue([]);
     const findMany = vi.fn().mockResolvedValue([]);
     (getPrismaClient as Mock).mockResolvedValue({
       product: {
         findMany: vi.fn().mockResolvedValue([{ id: 3, quantity: 30, productBusinessTypeId: 1, variants: [] }]),
       },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: heldFindMany },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
       service: {
         findMany,
@@ -1971,7 +2010,7 @@ describe("getOrderAvailability", () => {
     // Without the exclusion the probe would answer a STRICTER question than the save: the order
     // competing with its own held units, so the form would cap lines the server was about to
     // accept — and the reconcile would quietly shrink the admin's own quantities.
-    expect(groupBy).toHaveBeenCalledWith(
+    expect(heldFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           service: expect.objectContaining({ id: { not: 12 } }),
@@ -2040,24 +2079,24 @@ describe("getOrderAvailability", () => {
     expect(driver).toMatchObject({ available: false, selfOverlap: true, conflicts: [] });
   });
 
-  it("returns null for rentals when there is NO pickup window (skips the groupBy query)", async () => {
-    const groupBy = vi.fn();
+  it("returns null for rentals when there is NO pickup window (skips the held-lines query)", async () => {
+    const heldFindMany = vi.fn();
     (getPrismaClient as Mock).mockResolvedValue({
       product: { findMany: vi.fn().mockResolvedValue([{ id: 3, quantity: 30, productBusinessTypeId: 1, variants: [] }]) },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: heldFindMany },
       // The probe answers with the same clock rules the create enforces (washing included).
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
     });
     await getOrderAvailability(availabilityReq({ deliveryAt: window.deliveryAt, pickupAt: undefined, productIds: [3] }), {} as Response);
 
-    expect(groupBy).not.toHaveBeenCalled();
+    expect(heldFindMany).not.toHaveBeenCalled();
     expect(successData<OrderAvailabilityResponseModel>().availability).toEqual([{ productId: 3, available: null }]);
   });
 
   it("answers per VARIANT pool, the product's `available` being their sum", async () => {
-    const groupBy = vi.fn().mockResolvedValue([
-      { productId: 8, variantId: 81, _sum: { quantity: 4 } }, // 10 - 4 = 6
-      { productId: 8, variantId: 82, _sum: { quantity: 9 } }, // 5 - 9 → floored at 0
+    const heldFindMany = vi.fn().mockResolvedValue([
+      heldLine(8, 4, 81), // 10 - 4 = 6
+      heldLine(8, 9, 82, { id: 78, client: "Ana Gómez" }), // 5 - 9 → floored at 0
     ]);
     (getPrismaClient as Mock).mockResolvedValue({
       product: {
@@ -2075,7 +2114,7 @@ describe("getOrderAvailability", () => {
           { id: 7, quantity: 0, productBusinessTypeId: 2, variants: [{ id: 71, quantity: 6 }] },
         ]),
       },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: heldFindMany },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
     });
     await getOrderAvailability(availabilityReq({ ...window, productIds: [8, 7] }), {} as Response);
@@ -2085,9 +2124,18 @@ describe("getOrderAvailability", () => {
         productId: 8,
         available: 8,
         sharedStock: false,
+        // Each variant's own pool explains itself — a red tablecloth's holder is not the blue one's.
         variants: [
-          { variantId: 81, available: 6 },
-          { variantId: 82, available: 0 },
+          {
+            variantId: 81,
+            available: 6,
+            holds: [{ orderId: 77, clientName: "Juan Pérez", quantity: 4, reason: "OVERLAP" }],
+          },
+          {
+            variantId: 82,
+            available: 0,
+            holds: [{ orderId: 78, clientName: "Ana Gómez", quantity: 9, reason: "OVERLAP" }],
+          },
           { variantId: 83, available: 2 },
         ],
       },
@@ -2102,7 +2150,7 @@ describe("getOrderAvailability", () => {
           { id: 8, quantity: 0, productBusinessTypeId: 1, variants: [{ id: 81, quantity: 10 }] },
         ]),
       },
-      serviceDetail: { groupBy: vi.fn() },
+      serviceDetail: { findMany: vi.fn() },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
     });
     await getOrderAvailability(
@@ -2115,10 +2163,7 @@ describe("getOrderAvailability", () => {
   });
 
   it("answers a SHARED pool once: the product and every variant report it (all configurations' holds)", async () => {
-    const groupBy = vi.fn().mockResolvedValue([
-      { productId: 9, variantId: 91, _sum: { quantity: 1 } },
-      { productId: 9, variantId: 92, _sum: { quantity: 2 } },
-    ]);
+    const heldFindMany = vi.fn().mockResolvedValue([heldLine(9, 1, 91), heldLine(9, 2, 92)]);
     (getPrismaClient as Mock).mockResolvedValue({
       product: {
         findMany: vi.fn().mockResolvedValue([
@@ -2134,7 +2179,7 @@ describe("getOrderAvailability", () => {
           },
         ]),
       },
-      serviceDetail: { groupBy },
+      serviceDetail: { findMany: heldFindMany },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
     });
     await getOrderAvailability(availabilityReq({ ...window, productIds: [9] }), {} as Response);
@@ -2148,6 +2193,8 @@ describe("getOrderAvailability", () => {
           { variantId: 91, available: 2 },
           { variantId: 92, available: 2 },
         ],
+        // ONE pool, so ONE explanation on the product: the order's two configurations summed.
+        holds: [{ orderId: 77, clientName: "Juan Pérez", quantity: 3, reason: "OVERLAP" }],
       },
     ]);
   });
