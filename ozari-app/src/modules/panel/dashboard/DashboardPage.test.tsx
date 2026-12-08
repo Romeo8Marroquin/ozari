@@ -94,6 +94,7 @@ const dashboard = (overrides: Partial<Dashboard> = {}): Dashboard =>
     tomorrow: {
       period: { from: '2026-08-02T06:00:00.000Z', to: '2026-08-03T06:00:00.000Z' },
       deliveries: 2,
+      products: [{ productId: 4, name: 'Mesa redonda', quantity: 11 }],
     },
     month: {
       period: { from: '2026-08-01T06:00:00.000Z', to: '2026-09-01T06:00:00.000Z' },
@@ -198,6 +199,8 @@ describe('DashboardPage', () => {
     render(<DashboardPage />);
     const tomorrow = screen.getByRole('region', { name: `${KEY}.tomorrow.title` });
     expect(within(tomorrow).getByText(`${KEY}.tomorrow.orders`)).toBeInTheDocument();
+    // …with its delivery summary, per product across its orders.
+    expect(within(tomorrow).getByText('Mesa redonda')).toBeInTheDocument();
     // Only today's order is a card.
     expect(screen.getAllByRole('link', { name: `${KEY}.upNext.openAria` })).toHaveLength(1);
   });

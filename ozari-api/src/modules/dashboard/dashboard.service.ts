@@ -11,8 +11,11 @@ import type { LogisticsEventModel } from "../orders/logistics/logistics.models.j
 import {
   computeSettlementMoney,
   heldDeposit,
+  lineImageUrl,
+  linePhotoSelect,
   orderListInclude,
   projectOrderListItem,
+  stockKey,
   type DepositLineModel,
   type OrderProjectionContextModel,
 } from "../orders/orders.service.js";
@@ -21,6 +24,7 @@ import type {
   DateRangeModel,
   RevenuePointModel,
   StatComparisonModel,
+  TomorrowProductModel,
   UpNextItemResponseModel,
 } from "./dashboard.models.js";
 
@@ -30,8 +34,8 @@ const MINUTE_MS = 60 * 1000;
  * The "up next" queue is TODAY's work and nothing else (owner, 2026-11-19): every order whose next
  * event falls before the end of the business day — overdue ones included, since a late delivery is
  * still today's job — however many there are. The screen shows one row and folds the rest behind
- * "Ver más". What comes AFTER today is not a card: tomorrow is a COUNT (`tomorrow`), and the agenda
- * holds the rest.
+ * "Ver más". What comes AFTER today is not a card: tomorrow is a COUNT and its summary per product
+ * (`tomorrow`), and the agenda holds the rest.
  *
  * This is a safety ceiling, per candidate query and on the merged queue — not a business rule. A real
  * day is a handful of events; fifty bounds the payload if orders are left un-advanced for weeks (each
@@ -224,6 +228,84 @@ export function bucketRevenueByMonth(
     }
   }
   return [...series.values()];
+}
+
+/**
+ * The `select` for one of tomorrow's order lines: its identity (product + variation), how many, the
+ * variation's label snapshot, and what `lineImageUrl` reads — so the delivery summary shows each
+ * product with the very photo its order line shows.
+ */
+export const tomorrowLineSelect = {
+  productId: true,
+  variantId: true,
+  variantLabel: true,
+  quantity: true,
+  ...linePhotoSelect,
+} satisfies Prisma.ServiceDetailSelect;
+
+/** A line fetched with `tomorrowLineSelect`. */
+export type TomorrowLineRow = Prisma.ServiceDetailGetPayload<{ select: typeof tomorrowLineSelect }>;
+
+/**
+ * Tomorrow's DELIVERY SUMMARY (owner, 2026-12-07): every line of every order delivering tomorrow,
+ * summed per product and variation — three orders of 6, 2 and 3 tables are "11 tables". Rented and
+ * sold lines count together (both have to be readied and loaded); two variations of one product stay apart
+ * (white and gold chairs are not interchangeable on the truck).
+ *
+ * Expects the lines NEWEST first: the first line seen for a row gives its label and photo, so a
+ * variation renamed since an older order still reads as it does today.
+ *
+ * Sorted by the PRODUCT's total, biggest first — the big jobs lead — with its variations kept
+ * together (biggest first), and names breaking ties so the list never reshuffles between refetches.
+ */
+export function summarizeTomorrowProducts(
+  lines: readonly TomorrowLineRow[],
+): TomorrowProductModel[] {
+  // Each row points at its PRODUCT's running total, so the sort reads it without a second pass.
+  const products = new Map<number, { total: number }>();
+  const entries = new Map<
+    string,
+    { row: TomorrowProductModel; variantId: number | null; product: { total: number } }
+  >();
+  for (const line of lines) {
+    let product = products.get(line.productId);
+    if (!product) {
+      product = { total: 0 };
+      products.set(line.productId, product);
+    }
+    product.total += line.quantity;
+    const key = stockKey(line.productId, line.variantId);
+    const entry = entries.get(key);
+    if (entry) {
+      entry.row.quantity += line.quantity;
+      continue;
+    }
+    const imageUrl = lineImageUrl(line);
+    entries.set(key, {
+      row: {
+        productId: line.productId,
+        ...(line.variantId !== null && { variantId: line.variantId }),
+        name: line.product.name,
+        ...(line.variantLabel && { variantLabel: line.variantLabel }),
+        quantity: line.quantity,
+        ...(imageUrl && { imageUrl }),
+      },
+      variantId: line.variantId,
+      product,
+    });
+  }
+  return [...entries.values()]
+    .sort(
+      (a, b) =>
+        b.product.total - a.product.total ||
+        a.row.name.localeCompare(b.row.name, "es") ||
+        a.row.productId - b.row.productId ||
+        b.row.quantity - a.row.quantity ||
+        (a.row.variantLabel ?? "").localeCompare(b.row.variantLabel ?? "", "es") ||
+        // Only two variations of one product get here, so neither id is null.
+        Number(a.variantId) - Number(b.variantId),
+    )
+    .map((entry) => entry.row);
 }
 
 /** How many open-deposit orders the dashboard lists by name (the count covers them all). */

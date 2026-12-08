@@ -66,6 +66,51 @@ export type OrderListRow = Prisma.ServiceGetPayload<{
 }>;
 
 /**
+ * What a LINE needs for its photo (`lineImageUrl`) — the product's name and showcase photo, and its
+ * variation's value photos. One fragment, spread into every line `select` that shows a picture (the
+ * order detail, the dashboard's tomorrow delivery summary), so they all pick the same photo.
+ */
+export const linePhotoSelect = {
+  product: {
+    select: {
+      name: true,
+      // ONE photo per line, never the gallery: the flagged primary, else the first by display
+      // order — of the product's SHOWCASE set only (a value photo is the wrong colour for a line
+      // of another variant). Read through `lineImageUrl`.
+      productImages: {
+        where: { optionValueId: null },
+        orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+        take: 1,
+        select: { url: true },
+      },
+    },
+  },
+  // The variation's photos come FIRST: each of its values (walked in option order by
+  // `lineImageUrl`) with that value's primary, else its first photo.
+  variant: {
+    select: {
+      values: {
+        select: {
+          optionValue: {
+            select: {
+              option: { select: { sortOrder: true } },
+              images: {
+                orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+                take: 1,
+                select: { url: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ServiceDetailSelect;
+
+/** A line fetched with `linePhotoSelect` — `lineImageUrl`'s input. */
+export type LinePhotoRow = Prisma.ServiceDetailGetPayload<{ select: typeof linePhotoSelect }>;
+
+/**
  * The Prisma `include` for the FULL order shape (`GET /orders/:id`): everything the detail page
  * renders — active lines with their product names, active extras, the assigned driver, and the
  * append-only status audit trail in chronological order. A superset of `orderListInclude`, so a
@@ -95,40 +140,7 @@ export const richOrderInclude = {
       damageNote: true,
       variantId: true,
       variantLabel: true,
-      product: {
-        select: {
-          name: true,
-          // ONE photo per line, never the gallery: the flagged primary, else the first by display
-          // order — of the product's SHOWCASE set only (a value photo is the wrong colour for a line
-          // of another variant). Read through `lineImageUrl`.
-          productImages: {
-            where: { optionValueId: null },
-            orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
-            take: 1,
-            select: { url: true },
-          },
-        },
-      },
-      // The variation's photos come FIRST: each of its values (walked in option order by
-      // `lineImageUrl`) with that value's primary, else its first photo.
-      variant: {
-        select: {
-          values: {
-            select: {
-              optionValue: {
-                select: {
-                  option: { select: { sortOrder: true } },
-                  images: {
-                    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
-                    take: 1,
-                    select: { url: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      ...linePhotoSelect,
     },
   },
   serviceExtras: {
@@ -191,9 +203,7 @@ const toMoney = (value: Prisma.Decimal | null): number | undefined =>
  * SHOWCASE primary, else its first (never `coverImageUrl`, which falls back to the DEFAULT variant —
  * the wrong colour for this line). None when neither exists: the row prints without one.
  */
-export function lineImageUrl(
-  line: Pick<RichOrder["serviceDetails"][number], "product" | "variant">,
-): string | undefined {
+export function lineImageUrl(line: LinePhotoRow): string | undefined {
   const variantImage = [...(line.variant?.values ?? [])]
     .sort((a, b) => a.optionValue.option.sortOrder - b.optionValue.option.sortOrder)
     .find((value) => value.optionValue.images.length > 0)?.optionValue.images[0]?.url;

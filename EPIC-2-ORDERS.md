@@ -488,7 +488,8 @@ calendar slice that ships with notifications).
 **Three questions, in the order an owner asks them.** (1) *What do I do next?* — every order with an
 event due TODAY, overdue included, and nothing after (owner, 2026-11-19: it was a fixed "next three",
 which a December day outgrows), shown as ONE row with the rest folded behind "Ver más", and under it
-how many orders go out TOMORROW — deliveries only, one count, never more cards (MODULES §5) — each card
+how many orders go out TOMORROW — deliveries only, one count, never more cards — with their delivery
+summary, per product across those orders (owner, 2026-12-07; MODULES §5) — each card
 with the one action that moves it forward and a button that hands
 the address to the driver's maps app. (2) *How is today?* — deliveries, collections, what is late,
 what is open. (3) *How is the business?* — this month vs last, what is still owed, twelve months of

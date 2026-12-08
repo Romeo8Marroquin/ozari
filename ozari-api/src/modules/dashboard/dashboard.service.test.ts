@@ -18,9 +18,11 @@ import {
   round2,
   selectUpNext,
   summarizeSettlements,
+  summarizeTomorrowProducts,
   trailingMonthKeys,
   type DashboardOrderRow,
   type SettledDepositRowModel,
+  type TomorrowLineRow,
 } from "./dashboard.service.js";
 
 const VALID_ENCRYPTION_KEY =
@@ -525,6 +527,120 @@ describe("summarizeSettlements", () => {
       replacements: 240.2,
       balanceDue: 40,
     });
+  });
+});
+
+describe("summarizeTomorrowProducts", () => {
+  /** One of tomorrow's lines, as `tomorrowLineSelect` fetches it (newest first, by contract). */
+  const line = (overrides: Partial<TomorrowLineRow> = {}): TomorrowLineRow => ({
+    productId: 1,
+    variantId: null,
+    variantLabel: null,
+    quantity: 1,
+    product: { name: "Mesa redonda", productImages: [] },
+    variant: null,
+    ...overrides,
+  });
+  const chair = (variantId: number, label: string, quantity: number, image?: string) =>
+    line({
+      productId: 2,
+      variantId,
+      variantLabel: label,
+      quantity,
+      product: { name: "Silla Tiffany", productImages: [{ url: "https://cdn/silla.webp" }] },
+      variant: {
+        values: [
+          {
+            optionValue: {
+              option: { sortOrder: 0 },
+              images: image ? [{ url: image }] : [],
+            },
+          },
+        ],
+      },
+    });
+
+  it("sums the owner's case — 6, 2 and 3 tables over three orders are 11 tables", () => {
+    expect(
+      summarizeTomorrowProducts([
+        line({ quantity: 6 }),
+        line({ quantity: 2 }),
+        line({ quantity: 3 }),
+      ]),
+    ).toEqual([{ productId: 1, name: "Mesa redonda", quantity: 11 }]);
+  });
+
+  it("counts a SOLD line with the rented ones — both go out on the truck", () => {
+    // `isRental` is not even read: a line is a line. Here a rental of 4 and a sale of 2.
+    expect(summarizeTomorrowProducts([line({ quantity: 4 }), line({ quantity: 2 })])[0]?.quantity).toBe(6);
+  });
+
+  it("keeps each variation apart, with its label and its own photo, else the product's", () => {
+    const rows = summarizeTomorrowProducts([
+      chair(10, "Blanca", 40, "https://cdn/blanca.webp"),
+      chair(11, "Dorada", 20),
+      chair(10, "Blanca", 30, "https://cdn/blanca.webp"),
+    ]);
+    expect(rows).toEqual([
+      {
+        productId: 2,
+        variantId: 10,
+        name: "Silla Tiffany",
+        variantLabel: "Blanca",
+        quantity: 70,
+        imageUrl: "https://cdn/blanca.webp",
+      },
+      {
+        productId: 2,
+        variantId: 11,
+        name: "Silla Tiffany",
+        variantLabel: "Dorada",
+        quantity: 20,
+        imageUrl: "https://cdn/silla.webp",
+      },
+    ]);
+  });
+
+  it("takes the label from the NEWEST line — a renamed variation reads as it does today", () => {
+    const [row] = summarizeTomorrowProducts([chair(10, "Marfil", 5), chair(10, "Blanca", 5)]);
+    expect(row).toMatchObject({ variantLabel: "Marfil", quantity: 10 });
+  });
+
+  it("leads with the biggest PRODUCT, its variations together, and breaks ties by name", () => {
+    const rows = summarizeTomorrowProducts([
+      line({ productId: 5, quantity: 11, product: { name: "Mantel", productImages: [] } }),
+      // The chairs total 90, so both variations lead — the smaller one (20) still before the
+      // tablecloths' 11, because a product's variations stay side by side.
+      chair(11, "Dorada", 20),
+      chair(10, "Blanca", 70),
+      line({ quantity: 11 }),
+      // Two variations tied on quantity: by label.
+      line({ productId: 7, variantId: 3, variantLabel: "Rojo", quantity: 2, product: { name: "Vela", productImages: [] } }),
+      line({ productId: 7, variantId: 4, variantLabel: "Azul", quantity: 2, product: { name: "Vela", productImages: [] } }),
+      // Same name and quantity as product 7's total, another product: by id. No label: sorts first.
+      line({ productId: 6, variantId: 9, quantity: 4, product: { name: "Vela", productImages: [] } }),
+    ]);
+    expect(rows.map((row) => [row.name, row.variantLabel, row.quantity])).toEqual([
+      ["Silla Tiffany", "Blanca", 70],
+      ["Silla Tiffany", "Dorada", 20],
+      ["Mantel", undefined, 11],
+      ["Mesa redonda", undefined, 11],
+      ["Vela", undefined, 4],
+      ["Vela", "Azul", 2],
+      ["Vela", "Rojo", 2],
+    ]);
+  });
+
+  it("orders two unlabelled variations of one product by id, so a refetch never reshuffles", () => {
+    const rows = summarizeTomorrowProducts([
+      line({ variantId: 9, quantity: 1 }),
+      line({ variantId: 8, quantity: 1 }),
+    ]);
+    expect(rows.map((row) => row.variantId)).toEqual([8, 9]);
+  });
+
+  it("is empty when nothing goes out", () => {
+    expect(summarizeTomorrowProducts([])).toEqual([]);
   });
 });
 
