@@ -33,6 +33,8 @@ import {
   round2,
   selectUpNext,
   settledDepositSelect,
+  summarizeTomorrowProducts,
+  tomorrowLineSelect,
 } from "./dashboard.service.js";
 
 /** A cancelled order is not business — it never counts toward revenue, volume or workload. */
@@ -104,20 +106,32 @@ async function loadToday(
 }
 
 /**
- * The "Mañana" line — ONE count, no cards (owner, 2026-11-19/20): the orders to DELIVER on the next
+ * The "Mañana" block — ONE count, no cards (owner, 2026-11-19/20): the orders to DELIVER on the next
  * BUSINESS day. Collections never count here, whether the order also comes back tomorrow or only
  * comes back tomorrow — the day ahead is planned around what goes OUT. A delivery made early is no
  * longer work, so it drops out. One order has one delivery, so the count is orders and deliveries.
+ *
+ * With it, the DELIVERY SUMMARY of those orders (owner, 2026-12-07): the SAME orders' active lines,
+ * summed per product/variation (`summarizeTomorrowProducts`). TOMORROW ONLY — both read one `where`
+ * (the next business day's `deliveryAt`), so the summary can never describe a different set of
+ * orders than the count. Both queries start at once.
  */
 async function loadTomorrow(
   prismaClient: DashboardPrismaClient,
   now: Date,
 ): Promise<DashboardResponseModel["tomorrow"]> {
   const period = dayRange(now, 1);
-  const deliveries = await prismaClient.service.count({
-    where: { ...LIVE, deliveryAt: inRange(period.from, period.to), deliveredAt: null },
-  });
-  return { period, deliveries };
+  const goingOut = { ...LIVE, deliveryAt: inRange(period.from, period.to), deliveredAt: null };
+  const [deliveries, lines] = await Promise.all([
+    prismaClient.service.count({ where: goingOut }),
+    prismaClient.serviceDetail.findMany({
+      where: { isActive: true, quantity: { gt: 0 }, service: goingOut },
+      // Newest first: the first line seen for a product gives its label and photo.
+      orderBy: { id: "desc" },
+      select: tomorrowLineSelect,
+    }),
+  ]);
+  return { period, deliveries, products: summarizeTomorrowProducts(lines) };
 }
 
 /**

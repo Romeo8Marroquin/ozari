@@ -364,7 +364,9 @@
           "title": "Entregas de mañana",
           "none": "Sin entregas programadas",
           "orders_one": "{{count}} pedido por entregar",
-          "orders_other": "{{count}} pedidos por entregar"
+          "orders_other": "{{count}} pedidos por entregar",
+          "summary": "Resumen",
+          "summaryHint": "Total por producto de todas las entregas de mañana"
         },
         "today": {
           "title": "Hoy",

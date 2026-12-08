@@ -47,6 +47,18 @@ export interface TopProduct {
   revenue: number;
 }
 
+/** One row of tomorrow's delivery summary: units of a product (of one variation) summed across every
+ *  order delivering tomorrow — rented and sold alike. */
+export interface TomorrowProduct {
+  productId: number;
+  /** Present only for a product with variations; each one is listed apart. */
+  variantId?: number;
+  name: string;
+  variantLabel?: string;
+  quantity: number;
+  imageUrl?: string;
+}
+
 export interface StatusSlice {
   statusId: number;
   name: string;
@@ -77,11 +89,15 @@ export interface Dashboard {
     /** The work is done (collected, or a delivered purchase); only "finished" is missing. */
     activeToClose: number;
   };
-  /** TOMORROW (the next business day) as ONE count: the live orders still to DELIVER that day. */
+  /** TOMORROW (the next business day) as ONE count: the live orders still to DELIVER that day —
+   *  and their delivery SUMMARY per product. */
   tomorrow: {
     period: { from: string; to: string };
     /** Orders delivering tomorrow — collections never count here. One order, one delivery. */
     deliveries: number;
+    /** Those orders' products summed per product/variation, biggest product first (the API's
+     *  order — never re-sorted here). Empty when nothing goes out. */
+    products: TomorrowProduct[];
   };
   month: {
     period: { from: string; to: string };

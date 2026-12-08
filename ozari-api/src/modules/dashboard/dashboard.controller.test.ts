@@ -86,6 +86,7 @@ interface DashboardMocks {
   statusRows?: unknown[];
   pendingDeposits?: unknown[];
   settledDeposits?: unknown[];
+  tomorrowLines?: unknown[];
   latestCurrency?: unknown;
   systemCurrency?: unknown;
 }
@@ -132,7 +133,11 @@ const mockPrisma = (mocks: DashboardMocks = {}) => {
         "latestCurrency" in mocks ? mocks.latestCurrency : { currency: CURRENCY },
       ),
     },
-    serviceDetail: { groupBy: vi.fn(async () => mocks.topProducts ?? []) },
+    serviceDetail: {
+      groupBy: vi.fn(async () => mocks.topProducts ?? []),
+      // Tomorrow's lines — the delivery summary's only read.
+      findMany: vi.fn(async () => mocks.tomorrowLines ?? []),
+    },
     product: { findMany: vi.fn(async () => [{ id: 3, name: "Silla Tiffany" }]) },
     // `in`, not `??`: a test that deliberately passes `null` here is asserting "no currency exists",
     // and `??` treats null as nullish and would hand back the default instead.
@@ -193,7 +198,7 @@ describe("getDashboard", () => {
     expect(gte.getTime()).toBeLessThanOrEqual(dashboard.generatedAt.getTime());
     expect(lt.getTime()).toBeGreaterThan(dashboard.generatedAt.getTime());
     // "Mañana" is ONE count: the orders to DELIVER tomorrow (owner, 2026-11-20).
-    expect(dashboard.tomorrow).toEqual({ period: expect.any(Object), deliveries: 4 });
+    expect(dashboard.tomorrow).toEqual({ period: expect.any(Object), deliveries: 4, products: [] });
     // …the NEXT business day, starting exactly where today ends.
     expect(dashboard.tomorrow.period.from).toEqual(lt);
     expect(dashboard.tomorrow.period.to.getTime() - lt.getTime()).toBe(24 * 60 * 60 * 1000);
@@ -210,12 +215,35 @@ describe("getDashboard", () => {
       deliveryAt: { gte: lt, lt: dashboard.tomorrow.period.to },
       deliveredAt: null,
     });
+    // The SUMMARY reads the very same orders: the lines of exactly that `where`.
+    expect(client.serviceDetail.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { isActive: true, quantity: { gt: 0 }, service: tomorrowWhere },
+        orderBy: { id: "desc" },
+      }),
+    );
     expect(dashboard.currency).toEqual(CURRENCY);
     // Nothing open, nothing settled: the deposit corner is all zeros, never absent.
     expect(dashboard.deposits).toEqual({
       pending: { orders: 0, amount: 0, items: [] },
       month: { settled: 0, refunded: 0, retained: 0, replacements: 0, balanceDue: 0 },
     });
+  });
+
+  it("sums tomorrow's lines into the delivery SUMMARY — 6 + 2 + 3 tables are 11", async () => {
+    const table = (quantity: number) => ({
+      productId: 4,
+      variantId: null,
+      variantLabel: null,
+      quantity,
+      product: { name: "Mesa redonda", productImages: [{ url: "https://cdn/mesa.webp" }] },
+      variant: null,
+    });
+    mockPrisma({ tomorrowLines: [table(6), table(2), table(3)] });
+    await getDashboard(req, res);
+    expect(sentDashboard().tomorrow.products).toEqual([
+      { productId: 4, name: "Mesa redonda", quantity: 11, imageUrl: "https://cdn/mesa.webp" },
+    ]);
   });
 
   it("counts EVERY open deposit but lists only the oldest few, as projected list items", async () => {

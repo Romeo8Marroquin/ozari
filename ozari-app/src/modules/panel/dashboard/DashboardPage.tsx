@@ -62,7 +62,8 @@ const sliceColor = (colorKey: string | undefined): string => {
  * 1. **What do I do next?** Every order with something to do TODAY (overdue included — and nothing
  *    after), each with the one action that moves it forward and a button that hands the address to
  *    the driver's maps app — one row at rest, the rest folded behind "Ver más" (`UpNextQueue`). Under
- *    it, how many orders go out TOMORROW (`TomorrowSummary`) — one count, never more cards. This is the only part of the
+ *    it, how many orders go out TOMORROW and their summary per product (`TomorrowSummary`) — never more
+ *    cards. This is the only part of the
  *    screen you can act on, so it leads and it is the widest.
  * 2. **How is today?** Deliveries, collections, what is late, what is open.
  * 3. **How is the business?** This month against last, what is still owed, a year of revenue, what
@@ -196,7 +197,8 @@ const DashboardPage: React.FC = () => {
                 />
               </div>
             )}
-            {/* Tomorrow is a COUNT under today's cards, never more cards (owner, 2026-11-19). */}
+            {/* Tomorrow is a COUNT under today's cards, never more cards (owner, 2026-11-19) — with
+                its delivery summary per product (owner, 2026-12-07). */}
             {data && <TomorrowSummary tomorrow={data.tomorrow} />}
           </div>
         </SectionReveal>

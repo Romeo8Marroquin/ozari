@@ -843,8 +843,17 @@ destination, platform)` decides, and `openMapsLink` follows it:
   and `deliveredAt` is null. Collections are deliberately NOT counted (the owner plans the next day
   around what goes OUT): an order only collected tomorrow is absent, one delivering tomorrow counts
   whenever it comes back — never reintroduce a `pickupAt` filter or an OR. One order has one
-  delivery, so the figure is orders. Rendered by `TomorrowSummary` ("Entregas de mañana") as one
-  strip under the queue's "Ver más" (and under the empty state). The screen (`UpNextQueue`) shows exactly ONE ROW — as many
+  delivery, so the figure is orders. **With it, the DELIVERY SUMMARY** (owner, 2026-12-07) —
+  TOMORROW ONLY: `tomorrow.products` = the active lines of exactly the orders the count reads (ONE
+  shared `where` in `loadTomorrow`, so the summary can never describe other orders or other days),
+  summed per product + variation by `summarizeTomorrowProducts` — 6 + 2 + 3 tables over three
+  orders = "11". Rented and sold lines count TOGETHER (both go out on the truck); variations stay
+  APART (white and gold chairs are not interchangeable). Biggest product first, its variations side by side, names breaking ties; label
+  and photo from the NEWEST line (`linePhotoSelect` + `lineImageUrl`, the order detail's own photo
+  rule). Rendered by `TomorrowSummary` ("Entregas de mañana") as one strip under the queue's "Ver
+  más" (and under the empty state): the count, then "Resumen" as photo tiles that answer to
+  the card's width — the count cross-fades (`MorphSwap`), the list eases open/shut (`Collapse`) and
+  adapts to a refetch (`useMorphOnChange`: height eases, rows glide, totals cross-fade). The screen (`UpNextQueue`) shows exactly ONE ROW — as many
   cards as fit across, which is a CONTAINER-query outcome on the section and is READ from the rendered
   grid (`useGridColumns`: computed `grid-template-columns` + a `ResizeObserver`), never assumed from a
   breakpoint — and folds the rest behind **"Ver N más"**, which unfolds IN PLACE (not a link to the
