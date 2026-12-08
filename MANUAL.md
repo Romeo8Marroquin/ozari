@@ -85,9 +85,13 @@ Tres bloques, de arriba abajo:
 - **Lo que sigue** — todos los pedidos con algo por hacer **hoy** (también los atrasados), con su
   hora y un botón para avanzarlos sin entrar al detalle. Se ve una fila; si hay más, **Ver más** los
   despliega ahí mismo y **Ver menos** los vuelve a recoger. Debajo, **Entregas de mañana** dice
-  cuántos pedidos hay que entregar mañana — solo el número, sin tarjetas. Las recolecciones no
-  cuentan ahí: un pedido que solo se recoge mañana no aparece, y uno que se entrega mañana sí,
-  aunque se recoja días después.
+  cuántos pedidos hay que entregar mañana — solo el número, sin tarjetas — y, bajo **Resumen**, el
+  total de cada producto sumando todas las entregas de mañana (si un pedido lleva 6 mesas, otro 2 y
+  otro 3, dice **11**), para dejarlo listo hoy. Solo cuenta mañana: ni lo de hoy ni lo de días
+  después. Alquiler y venta se suman juntos; cada variación
+  (por ejemplo, sillas blancas y doradas) va por separado. Las recolecciones no cuentan ahí: un
+  pedido que solo se recoge mañana no aparece, y uno que se entrega mañana sí, aunque se recoja días
+  después.
 - **Hoy** — el trabajo del día.
 - **Este mes** — seis indicadores del mes en curso.
 

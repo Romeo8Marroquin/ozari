@@ -2159,9 +2159,9 @@ export const schemas: Record<string, Schema> = {
             type: "object",
             description:
               "TOMORROW as ONE count: the live orders to DELIVER on the next business day, not " +
-              "delivered yet (a delivery made early drops out). Collections are deliberately not " +
-              "counted — an order only collected tomorrow is absent; one delivering tomorrow counts " +
-              "whenever it comes back.",
+              "delivered yet (a delivery made early drops out), plus their delivery SUMMARY per product. " +
+              "Collections are deliberately not counted — an order only collected tomorrow is " +
+              "absent; one delivering tomorrow counts whenever it comes back.",
             properties: {
               period: {
                 type: "object",
@@ -2177,6 +2177,44 @@ export const schemas: Record<string, Schema> = {
                   "Orders whose delivery falls tomorrow and is still pending — one order has one " +
                   "delivery, so this is orders and deliveries at once.",
                 example: 3,
+              },
+              products: {
+                type: "array",
+                description:
+                  "The delivery summary: the active lines of exactly the orders `deliveries` counts, " +
+                  "summed per product and variation (three orders of 6, 2 and 3 tables are 11). " +
+                  "Rented and sold lines count together; two variations of one product stay apart. " +
+                  "The product with the most units first, its variations side by side (biggest " +
+                  "first), names breaking ties. Empty when nothing goes out.",
+                items: {
+                  type: "object",
+                  required: ["productId", "name", "quantity"],
+                  properties: {
+                    productId: { type: "integer", example: 4 },
+                    variantId: {
+                      type: "integer",
+                      description: "Present only for a product with variations.",
+                      example: 10,
+                    },
+                    name: { type: "string", description: "The product's current name.", example: "Mesa redonda" },
+                    variantLabel: {
+                      type: "string",
+                      description: "The variation's label, from the newest line's snapshot.",
+                      example: "Blanca",
+                    },
+                    quantity: {
+                      type: "integer",
+                      description: "Units across every order delivering tomorrow.",
+                      example: 11,
+                    },
+                    imageUrl: {
+                      type: "string",
+                      description:
+                        "The line's photo: the variation's first, else the product's showcase. " +
+                        "Absent when neither exists.",
+                    },
+                  },
+                },
               },
             },
           },

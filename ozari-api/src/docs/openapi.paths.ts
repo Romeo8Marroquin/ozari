@@ -2828,7 +2828,7 @@ export const paths: OpenAPIV3.PathsObject = {
       operationId: "getDashboard",
       description:
         "**STRICTLY Admin.** The whole home screen in a single round trip: the orders the admin has " +
-        "to act on TODAY, today's workload, how many orders go out TOMORROW, this month against last month, what is still " +
+        "to act on TODAY, today's workload, how many orders go out TOMORROW with their summary per product, this month against last month, what is still " +
         "owed, a twelve-month revenue trend, the most-rented products and the live status split.\n\n" +
         "**One call, one instant.** Every figure is computed against the same `generatedAt`, so the " +
         "screen can never show a revenue total from one moment beside a counter from another — and " +
@@ -2836,7 +2836,7 @@ export const paths: OpenAPIV3.PathsObject = {
         "cold start.\n\n" +
         "**`upNext` is ORDERS, not events** — every one whose next event is due before the end of " +
         "today's business day (overdue included) and nothing after it — a quiet day is an empty " +
-        "array; tomorrow is the `tomorrow` COUNT, never cards — capped at 50. Each order " +
+        "array; tomorrow is the `tomorrow` COUNT (with its summary per product), never cards — capped at 50. Each order " +
         "is represented by the single " +
         "event it still has to perform: an order delivering at 14:00 and collecting at 14:30 " +
         "occupies ONE slot showing the delivery, and the moment that delivery is confirmed the same " +
@@ -2902,6 +2902,10 @@ export const paths: OpenAPIV3.PathsObject = {
               tomorrow: {
                 period: { from: "2026-08-02T06:00:00.000Z", to: "2026-08-03T06:00:00.000Z" },
                 deliveries: 3,
+                products: [
+                  { productId: 2, variantId: 10, name: "Silla Tiffany", variantLabel: "Blanca", quantity: 70 },
+                  { productId: 4, name: "Mesa redonda", quantity: 11 },
+                ],
               },
               month: {
                 period: { from: "2026-08-01T06:00:00.000Z", to: "2026-09-01T06:00:00.000Z" },

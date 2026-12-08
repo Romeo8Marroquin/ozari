@@ -67,6 +67,25 @@ export interface TopProductModel {
   revenue: number;
 }
 
+/**
+ * One row of tomorrow's DELIVERY SUMMARY (owner, 2026-12-07): how many units of a product — of one
+ * variation, when it has them — go out tomorrow, summed across EVERY order delivering then. Rented
+ * and sold lines count together: both have to be readied and loaded the same way.
+ */
+export interface TomorrowProductModel {
+  productId: number;
+  /** The variation, for a product that has them — each one is listed apart. */
+  variantId?: number;
+  /** The product's current name. */
+  name: string;
+  /** The variation's label ("Blanca · Redonda"), from the newest line's snapshot. */
+  variantLabel?: string;
+  /** Σ units across tomorrow's orders. */
+  quantity: number;
+  /** The line's photo (`lineImageUrl` — the variation's first, else the product's showcase). */
+  imageUrl?: string;
+}
+
 /** How many live orders sit in each lifecycle status — the "what is in flight" split. */
 export interface StatusSliceModel {
   statusId: number;
@@ -148,15 +167,19 @@ export interface DashboardResponseModel {
     activeToClose: number;
   };
   /**
-   * TOMORROW as ONE count (owner, 2026-11-19/20): the orders to DELIVER on the next business day —
-   * live, not delivered yet. Collections are deliberately left out: the day ahead is planned around
-   * what goes OUT. An order has one delivery, so this is orders and deliveries at once.
+   * TOMORROW (owner, 2026-11-19/20): the orders to DELIVER on the next business day — live, not
+   * delivered yet — as ONE count, plus their delivery SUMMARY per product (owner, 2026-12-07). Collections are
+   * deliberately left out: the day ahead is planned around what goes OUT. An order has one delivery,
+   * so `deliveries` is orders and deliveries at once.
    */
   tomorrow: {
     /** The business day counted (Guatemala midnights), so the client can name it. */
     period: DateRangeModel;
     /** Live orders whose delivery falls tomorrow and has not happened yet. */
     deliveries: number;
+    /** THOSE orders' products, summed per product/variation — the next day's delivery summary.
+     *  Biggest product first, its variations together. Empty when nothing goes out. */
+    products: TomorrowProductModel[];
   };
   month: {
     period: DateRangeModel;
