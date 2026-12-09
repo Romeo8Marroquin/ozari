@@ -21,11 +21,14 @@
  *     when this delivery needs them (`orders.turnaroundMinutes`);
  *   - `TURNAROUND_AFTER` — it starts after this order ends, but THIS order's units would still be in
  *     the wash when it goes out;
- * - an `OUT` status (the units physically left the shelf) holds unconditionally, whatever its dates:
+ * - an `OUT` status (the units physically left the shelf) holds until they are projected back AND
+ *   washed — scheduled pickup + washing while out, actual collection + washing once collected — so
+ *   it appears only when that moment is after the window needs them, or when the pickup is overdue
+ *   (then for every window — see `overdue`). By WHERE the units are:
  *   - `ON_ROUTE` — on its way to the client (nothing delivered yet);
  *   - `AT_CLIENT` — delivered and not collected yet;
- *   - `AWAITING_READY` — collected and in the wash, released only when someone presses "Listo"
- *     (owner decision: stock returns by an explicit step, never by a timer).
+ *   - `AWAITING_READY` — collected and still in the wash when this window starts. (The LIVE shelf
+ *     still waits for "Listo"; planning ahead trusts the washing time — owner, 2026-12-08.)
  */
 export type StockHoldReasonModel =
   | "OVERLAP"
@@ -44,9 +47,10 @@ export interface StockHoldModel {
   quantity: number;
   reason: StockHoldReasonModel;
   /**
-   * The hold has outlived its plan: `AT_CLIENT` past its pickup time (the collection was never
-   * marked), or `AWAITING_READY` past its washing time ("Listo" was never pressed). Present only
-   * when true — it is the one case where the admin can free units by updating the other order.
+   * The hold has outlived its plan: `AT_CLIENT`/`ON_ROUTE` past its pickup time (the collection was
+   * never marked — it then holds EVERY window, since when the units come back is unknown), or
+   * `AWAITING_READY` past its washing time ("Listo" was never pressed). Present only when true — it
+   * is the one case where the admin can free units by updating the other order.
    */
   overdue?: true;
 }

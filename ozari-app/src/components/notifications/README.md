@@ -78,9 +78,14 @@ backend `subCode` could let the server tag an error "don't toast" — extend
   that corner is genuinely click-through — hover/click there reach the page behind and the
   timer doesn't pause. The root's handlers still fire via event bubbling from the surface.
 - **Glassy folder tab — one integrated surface.** The whole pill+body is a **single**
-  glass element (`surfaceRef`) shaped with a JS-measured `clip-path` (`buildClipPath`),
-  so the concave fillet joining the pill to the body and all corners are continuous —
-  not two stacked boxes. The tab anchors to the screen edge (right on desktop top-right,
+  glass element (`surfaceRef`) shaped with a JS-measured `clip-path` (`buildToastOutline`,
+  `toastShape.ts` — pure and unit-tested), so the concave fillet joining the pill to the body
+  and all corners are continuous — not two stacked boxes. ⚠️ **The joint must fit in the
+  overhang** (the strip the body reaches past the pill): the body's top corner and the fillet
+  scale TOGETHER into it, so the outline can never double back into a sharp wedge (it did when
+  a short message sat under a long title, 2026-12-08), and the toast's root gets a `min-width`
+  of the pill + `TAB_SHOULDER` (capped at `100%`) so a settled toast always shows the whole
+  curve. The tab anchors to the screen edge (right on desktop top-right,
   left on mobile top-center). The shadow is a `drop-shadow` filter on **the surface
   itself** (not an ancestor — see Implementation notes) so it follows the clipped shape
   (a `box-shadow` would be clipped away).

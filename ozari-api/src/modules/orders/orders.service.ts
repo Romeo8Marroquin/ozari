@@ -1096,8 +1096,19 @@ export async function loadOrderTimingPreferences(
  * (EPIC-1 §5 obligation: validation runs the same rule against the EVENT's window, not `now`), and
  * likewise driven by the lifecycle flags rather than hardcoded ids:
  *
- * - `inventoryHold = OUT` statuses hold unconditionally — the units are on the truck, at the event,
- *   or back but still being washed, so they can't be promised to anyone whatever the window;
+ * - `inventoryHold = OUT` statuses (the units left the shelf: on the truck, at the event, or back
+ *   and in the wash) hold until the moment they are PROJECTED back on the shelf — the scheduled
+ *   pickup + the washing time while they are still out, the actual collection + the washing time
+ *   once collected — and that moment is after the requested window needs them. Asking "are they out
+ *   NOW?" for a window days ahead was the bug (owner, 2026-12-08): one delivered order reserved the
+ *   whole fleet for every future date until its "Listo" was pressed, so an edit of an unrelated
+ *   order next week stripped its lines. The live "how many are out right now" question is
+ *   `buildRentedNowWhere`'s, and still answers by status alone;
+ * - …unless the pickup has ALREADY FAILED: its time passed and nobody marked the collection. The
+ *   units are still with the client and when they come back is unknown, so they hold EVERY window
+ *   until the collection is marked — never promise goods that are late (the same `overdue` the holds
+ *   report). A collected order is different: its units are home, so a "Listo" nobody pressed does
+ *   not freeze future bookings past the washing time;
  * - `WINDOW` statuses hold only when their own billed period overlaps the requested one (half-open
  *   overlap: a pickup at 10:00 doesn't collide with a delivery at 10:00 — the spacing rule, not
  *   availability, governs that gap);
@@ -1119,6 +1130,9 @@ export async function loadOrderTimingPreferences(
 export interface RentedWindowOptions {
   /** The washing period after a collection, from `orders.turnaroundMinutes`. */
   turnaroundMinutes: number;
+  /** The instant the question is asked — decides whether an `OUT` order's return is overdue.
+   *  Required (never defaulted inside), so the rule stays pure and every caller says which clock. */
+  now: Date;
   /** Drop ONE order from the count (an edit re-checking itself). */
   excludeServiceId?: number;
 }
@@ -1131,7 +1145,7 @@ export function buildRentedInWindowWhere(
   windowStart: Date,
   windowEnd: Date,
   holding: { out: number[]; window: number[] },
-  { turnaroundMinutes, excludeServiceId }: RentedWindowOptions,
+  { turnaroundMinutes, now, excludeServiceId }: RentedWindowOptions,
 ): Prisma.ServiceDetailWhereInput {
   // The washing period cuts BOTH ways, and both are applied to the REQUESTED window — never to every
   // held row — so each stays a plain column comparison the index can serve:
@@ -1144,6 +1158,17 @@ export function buildRentedInWindowWhere(
   const turnaroundMs = turnaroundMinutes * 60 * 1000;
   const clearedBy = new Date(windowStart.getTime() - turnaroundMs);
   const washedBy = new Date(windowEnd.getTime() + turnaroundMs);
+  // An OUT order's units are already gone, so only its RETURN matters (it cannot "start after" this
+  // window — the AFTER side does not apply). Same `− turnaround` trick on the requested start:
+  //  - still out (nothing collected): back at the scheduled pickup (`serviceEnd` = `pickupAt` for
+  //    any order with rental lines), washed by `serviceEnd + turnaround`; OVERDUE once that pickup
+  //    is in the past with no collection marked;
+  //  - collected: washed by `collectedAt + turnaround` (the ACTUAL return, early or late). A "Listo"
+  //    nobody pressed does NOT extend it: the units are physically home, so a forgotten tap must not
+  //    freeze every future booking (with a 0 turnaround the preference promises them free at once).
+  //    "Listo" still governs the LIVE shelf count (`buildRentedNowWhere`) and the reminder.
+  // The overdue bound mirrors `classifyHold`'s (strict `<`), so the count and its explanation agree
+  // at the boundary too.
   return {
     productId: { in: productIds },
     isActive: true,
@@ -1153,7 +1178,12 @@ export function buildRentedInWindowWhere(
       cancelledAt: null,
       ...(excludeServiceId !== undefined && { id: { not: excludeServiceId } }),
       OR: [
-        { serviceStatusId: { in: holding.out } },
+        // Out, back too late for this window.
+        { serviceStatusId: { in: holding.out }, collectedAt: null, serviceEnd: { gt: clearedBy } },
+        // Out, and the pickup is overdue — when they come back is unknown.
+        { serviceStatusId: { in: holding.out }, collectedAt: null, serviceEnd: { lt: now } },
+        // Collected, still in the wash when this window needs them.
+        { serviceStatusId: { in: holding.out }, collectedAt: { gt: clearedBy } },
         {
           serviceStatusId: { in: holding.window },
           serviceStart: { lt: washedBy },
@@ -1162,6 +1192,53 @@ export function buildRentedInWindowWhere(
       ],
     },
   };
+}
+
+/**
+ * What an EDIT keeps whatever the count says: the RENTAL units the order already holds, per stock
+ * pool — as long as the edited window sits INSIDE the one it holds them for (owner, 2026-12-08:
+ * "entering the edit of an order must not touch what that order already has").
+ *
+ * Why it is safe: confirmation froze those units (EPIC-2-ORDERS §2). Every other booking was admitted
+ * AGAINST this order's hold, so keeping the same units for the same time — or less of either —
+ * adds no demand and can never overbook. Without it, anything that tightened the rule AFTER the
+ * order was confirmed (another order's pickup running late, a longer washing time) made the probe
+ * strip the order's own lines the moment its edit opened, and made a typo fix `409`. A window that
+ * reaches outside the held one is a NEW question and gets the full check — moving dates is exactly
+ * where a conflict can genuinely appear.
+ *
+ * Empty when there is no order (a create), no rental window, or the order reserves no rental units
+ * today (finished, cancelled — its edit is never checked at all). The save and the probe both read
+ * it, so the form caps exactly where the save does.
+ */
+export function keptRentalByPool(
+  order: {
+    serviceStart: Date;
+    serviceEnd: Date;
+    serviceStatusId: number;
+    cancelledAt: Date | null;
+    lines: ReadonlyArray<{ productId: number; variantId: number | null; quantity: number; isRental: boolean }>;
+  } | null,
+  window: { start: Date; end: Date | undefined },
+  holding: { out: number[]; window: number[] },
+  productById: ReadonlyMap<number, { id: number; sharedStock: boolean }>,
+): Map<string, number> {
+  if (!order || !window.end) {
+    return new Map();
+  }
+  const holdsRental =
+    order.cancelledAt === null &&
+    holding.out.concat(holding.window).includes(order.serviceStatusId);
+  const inside =
+    window.start.getTime() >= order.serviceStart.getTime() &&
+    window.end.getTime() <= order.serviceEnd.getTime();
+  if (!holdsRental || !inside) {
+    return new Map();
+  }
+  return sumByPool(
+    order.lines.filter((line) => line.isRental),
+    productById,
+  );
 }
 
 // The logistics-event conflict rule used to live here as `buildSpacingConflictWhere` — a GLOBAL
@@ -1382,7 +1459,7 @@ export async function reclaimOrderStock(
             order.serviceStart,
             order.serviceEnd,
             holding,
-            { turnaroundMinutes },
+            { turnaroundMinutes, now: new Date() },
           ),
           _sum: { quantity: true },
         })

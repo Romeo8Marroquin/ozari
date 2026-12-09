@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NotificationToast from './NotificationToast';
 import { DEFAULT_MAX_WIDTH, type NotificationVariant } from './notificationConfig';
 import { useNotificationStore, type NotificationItem } from './notificationStore';
+import { TAB_SHOULDER } from './toastShape';
 
 /**
  * The toast's whole lifecycle (birth, auto-dismiss, exit) is driven by GSAP tweens. jsdom never
@@ -137,6 +138,14 @@ describe('NotificationToast', () => {
     // a host that changes its own at `sm`.
     expect(style).toContain('100%');
     expect(style).not.toContain('100vw');
+  });
+
+  it('reserves a full tab shoulder past the pill, capped by its host', () => {
+    // A short message under a long title would otherwise be no wider than the pill, and the joint
+    // between them had nowhere to curve (the 2026-12-08 sharp wedge).
+    mockLayout(); // the pill measures 200px
+    render(<NotificationToast item={makeItem({ duration: 0 })} align="right" />);
+    expect(screen.getByRole('status').style.minWidth).toBe(`min(${200 + TAB_SHOULDER}px, 100%)`);
   });
 
   describe('when the space it was measured against changes', () => {

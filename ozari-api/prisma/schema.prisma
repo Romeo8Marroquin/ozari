@@ -784,9 +784,10 @@ model ServiceStatus {
   //   NONE   = units are available (Listo returns them to the fleet; Cancelado never held).
   //   WINDOW = holds only while `now` falls inside the order's billed [serviceStart, serviceEnd]
   //            (Pendiente: a booking for next week doesn't reduce TODAY's count).
-  //   OUT    = holds unconditionally, however late — the units are physically gone (En ruta, on the
-  //            truck), out at the event (Entregado), or back but not yet washed (Recolectado; the
-  //            washing period, owner decision 2026-07-27 — "listo" is what frees them).
+  //   OUT    = the units are physically gone (En ruta, on the truck), out at the event (Entregado),
+  //            or back but not yet washed (Recolectado; owner 2026-07-27). NOW: held until "listo".
+  //            A FUTURE window: held until scheduled pickup / actual collection + turnaround, and
+  //            for every window once the pickup is overdue (owner 2026-12-08).
   inventoryHold String @default("NONE") @map("inventory_hold")
   // Advancing INTO this step demands photo evidence; `minEvidence`/`maxEvidence` are the per-status
   // counts, each NULL = fall back to the global `orders.evidenceMin/MaxPhotos` preference.

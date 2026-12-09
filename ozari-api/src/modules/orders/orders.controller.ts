@@ -57,6 +57,7 @@ import {
   buildRentedInWindowWhere,
   conflictVariantFields,
   holdsSaleStock,
+  keptRentalByPool,
   loadOrderProjectionContext,
   loadOrderTimingPreferences,
   moveSaleStock,
@@ -440,7 +441,7 @@ export const createOrder = async (
                 body.deliveryAt,
                 body.pickupAt,
                 holding,
-                { turnaroundMinutes: timing.turnaroundMinutes },
+                { turnaroundMinutes: timing.turnaroundMinutes, now: new Date() },
               ),
               _sum: { quantity: true },
             })
@@ -638,7 +639,9 @@ export const createOrder = async (
  * `inventoryHold` derivation as everywhere else, so an order sitting on a NONE step (finished) or a
  * cancelled one is a pure paperwork edit that reserves nothing and can never 409. When it does hold,
  * the check EXCLUDES this order from the count: it is holding its own current lines, and would
- * otherwise conflict with itself. The spacing rule excludes it for the same reason.
+ * otherwise conflict with itself. The spacing rule excludes it for the same reason. And while the
+ * new window stays inside the held one, each pool keeps at least what the order already has
+ * (`keptRentalByPool`) — an edit never loses units to a conflict born after its confirmation.
  *
  * The lifecycle is untouched: an edit never moves the status, never stamps an actual and never
  * writes history. Where the order stands is `POST /orders/:id/advance`'s business, and only its.
@@ -742,7 +745,7 @@ export const updateOrder = async (
           ? await tx.serviceDetail.groupBy({
               by: ["productId", "variantId"],
               where: buildRentedInWindowWhere(rentalIds, body.deliveryAt, body.pickupAt, holding, {
-                turnaroundMinutes: timing.turnaroundMinutes,
+                turnaroundMinutes: timing.turnaroundMinutes, now: new Date(),
                 // Excluding itself: the order is holding its own current lines, and an order can
                 // never be unavailable because of itself.
                 excludeServiceId: id,
@@ -751,13 +754,13 @@ export const updateOrder = async (
             })
           : [];
       const rentedByPool = sumByPool(rentedRows.map(rentedRowQuantity), productById);
+      // An edit never loses what it holds for a window inside its own (`keptRentalByPool`, as the probe).
+      const editWindow = { start: body.deliveryAt, end: body.pickupAt };
+      const keptByPool = keptRentalByPool({ ...order, lines: order.serviceDetails }, editWindow, holding, productById);
       // Per POOL (lines of a shared-stock product compete for one): what the edit asks, and the
       // SALE units this order holds today.
       const requestedByPool = sumByPool(pricedLines, productById);
-      const heldSaleByPool = sumByPool(
-        order.serviceDetails.filter((line) => !line.isRental),
-        productById,
-      );
+      const heldSaleByPool = sumByPool(order.serviceDetails.filter((line) => !line.isRental), productById);
       const checkedPools = new Set<string>();
       for (const line of pricedLines) {
         const product = productById.get(line.productId);
@@ -778,7 +781,7 @@ export const updateOrder = async (
           if (!holdsRental) {
             continue; // the order reserves no rental units — nothing to compete for
           }
-          available = Math.max(0, pool - (rentedByPool.get(key) ?? 0));
+          available = Math.max(pool - (rentedByPool.get(key) ?? 0), keptByPool.get(key) ?? 0);
         } else {
           if (!holdsSale) {
             // Symmetric with the rental branch: the order reserves no sale units (it was
@@ -1254,9 +1257,22 @@ export const getOrderAvailability = async (
       body.excludeOrderId !== undefined
         ? await prismaClient.service.findUnique({
             where: { id: body.excludeOrderId },
-            select: { deliveredAt: true, collectedAt: true, cancelledAt: true },
+            select: {
+              deliveredAt: true,
+              collectedAt: true,
+              cancelledAt: true,
+              serviceStatusId: true,
+              serviceStart: true,
+              serviceEnd: true,
+              serviceDetails: {
+                where: { isActive: true },
+                select: { productId: true, variantId: true, quantity: true, isRental: true },
+              },
+            },
           })
         : null;
+    // ONE clock for the whole answer: the overdue cut-off and the holds' `overdue` flag must agree.
+    const now = new Date();
     // The held LINES rather than a `groupBy`: the same rows give the count AND its explanation (who
     // holds the units and why — `holds/`), so the admin is never shown a figure and a reason that
     // came from two different reads.
@@ -1270,6 +1286,7 @@ export const getOrderAvailability = async (
               holding,
               {
                 turnaroundMinutes,
+                now,
                 ...(body.excludeOrderId !== undefined && {
                   excludeServiceId: body.excludeOrderId,
                 }),
@@ -1280,13 +1297,21 @@ export const getOrderAvailability = async (
         : [];
     const productById = new Map(products.map((product) => [product.id, product]));
     const rentedByPool = sumByPool(heldRows, productById);
+    // The edited order keeps what it already holds for a window inside its own — the save's floor
+    // (`keptRentalByPool`), so opening an edit never strips lines the save would have accepted.
+    const keptByPool = keptRentalByPool(
+      editing && { ...editing, lines: editing.serviceDetails },
+      { start: body.deliveryAt, end: body.pickupAt },
+      holding,
+      productById,
+    );
     const holdsByPool =
       body.pickupAt !== undefined
         ? collectStockHolds(heldRows, productById, holding, {
             windowStart: body.deliveryAt,
             windowEnd: body.pickupAt,
             turnaroundMinutes,
-            now: new Date(),
+            now,
           })
         : new Map<string, StockHoldModel[]>();
     const actor = { role: req.user?.userRole ?? RolesEnum.Client };
@@ -1303,8 +1328,9 @@ export const getOrderAvailability = async (
         if (!isRental) {
           return pool;
         }
+        const key = poolKey(product, variantId);
         return body.pickupAt
-          ? Math.max(0, pool - (rentedByPool.get(poolKey(product, variantId)) ?? 0))
+          ? Math.max(pool - (rentedByPool.get(key) ?? 0), keptByPool.get(key) ?? 0)
           : null;
       };
       // `holds` (Admin tier) sit on whichever entry owns the POOL: the product for a plain or a
@@ -1345,7 +1371,11 @@ export const getOrderAvailability = async (
       const events = pendingLogisticsEvents({
         deliveryAt: body.deliveryAt,
         pickupAt: body.pickupAt,
-        ...(editing ?? {}),
+        ...(editing && {
+          deliveredAt: editing.deliveredAt,
+          collectedAt: editing.collectedAt,
+          cancelledAt: editing.cancelledAt,
+        }),
       });
       const { conflicts, driverName } = await findDriverConflicts(
         prismaClient,
