@@ -1058,12 +1058,13 @@
             "OVERLAP": "sus fechas se cruzan con las de este pedido",
             "TURNAROUND_BEFORE": "termina antes, pero sigue en lavado cuando este pedido se entrega",
             "TURNAROUND_AFTER": "empieza después, pero las de este pedido seguirían en lavado",
-            "ON_ROUTE": "va en camino al cliente",
-            "AT_CLIENT": "siguen con el cliente",
-            "AWAITING_READY": "ya se recolectaron y están en lavado; se liberan al marcar Listo"
+            "ON_ROUTE": "van en camino al cliente y no vuelven (recolección + lavado) a tiempo para este pedido",
+            "AT_CLIENT": "siguen con el cliente y no vuelven (recolección + lavado) a tiempo para este pedido",
+            "AWAITING_READY": "ya se recolectaron, pero siguen en lavado cuando este pedido se entrega"
           },
           "overdue": {
-            "AT_CLIENT": "(la recolección ya pasó y no se ha marcado)",
+            "ON_ROUTE": "(la hora de recolección ya pasó y no se ha marcado: quedan apartadas hasta marcarla)",
+            "AT_CLIENT": "(la hora de recolección ya pasó y no se ha marcado: quedan apartadas hasta marcarla)",
             "AWAITING_READY": "(el tiempo de lavado ya pasó: falta marcar Listo)"
           },
           "viewOrder": "Ver pedido"

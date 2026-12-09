@@ -455,8 +455,9 @@ export interface OrderAvailabilityBody {
  * - by DATES (booked, not out yet): `OVERLAP` its period overlaps; `TURNAROUND_BEFORE` it ends first
  *   but its units are still in the wash when this delivery needs them; `TURNAROUND_AFTER` it starts
  *   after this order ends, but THIS order's units would still be in the wash;
- * - by WHERE the units are (out of the warehouse, whatever the dates): `ON_ROUTE` on the way;
- *   `AT_CLIENT` delivered, not collected; `AWAITING_READY` collected and washing until "Listo".
+ * - by WHERE the units are (already out, and not back + washed before this window — scheduled pickup
+ *   or actual collection, plus the washing time): `ON_ROUTE` on the way; `AT_CLIENT` delivered, not
+ *   collected; `AWAITING_READY` collected and still washing when this order goes out.
  */
 export type StockHoldReason =
   | 'OVERLAP'
@@ -473,7 +474,8 @@ export interface StockHold {
   clientName: string;
   quantity: number;
   reason: StockHoldReason;
-  /** The hold outlived its plan (a collection never marked, a "Listo" never pressed). */
+  /** The hold outlived its plan (a collection never marked — then it holds EVERY window — or a
+   *  "Listo" never pressed). */
   overdue?: boolean;
 }
 

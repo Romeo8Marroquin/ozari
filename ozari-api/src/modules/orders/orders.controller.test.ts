@@ -1528,6 +1528,32 @@ describe("updateOrder", () => {
     );
   });
 
+  it("keeps what the order ALREADY holds while the window stays inside its own — no 409", async () => {
+    // Same 35 of 40 chairs taken by others (a conflict born after confirmation, e.g. a late
+    // pickup), but the edit keeps the order's own window and its 25 chairs: it adds no demand, so a
+    // typo fix must save. Only 25 are kept — asking for 26 is new demand and is refused.
+    const insideWindow = { ...createBody(), pickupAt: new Date("2026-08-02T10:00:00.000Z") };
+    const tx = mockUpdateTx({ rented: [rentedRow(3, 35)] });
+    await updateOrder(buildUpdateReq(insideWindow), {} as Response);
+    expect(sendOzariError).not.toHaveBeenCalled();
+    expect(tx.service.update).toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const more = mockUpdateTx({ rented: [rentedRow(3, 35)] });
+    await updateOrder(
+      buildUpdateReq({ ...insideWindow, lines: [{ productId: 3, variantId: null, quantity: 26 }] }),
+      {} as Response,
+    );
+    expect(more.service.update).not.toHaveBeenCalled();
+    expect(sendOzariError).toHaveBeenCalledWith(
+      expect.anything(),
+      HttpEnum.CONFLICT,
+      "orders.updateOrder.stockConflict",
+      undefined,
+      { conflicts: [{ productId: 3, productName: "Silla plegable", requested: 26, available: 25 }] },
+    );
+  });
+
   it("refuses with a 409 when the new window crowds the driver's day", async () => {
     const tx = mockUpdateTx({
       // The clashing event is the other order's COLLECTION — the payload says so, so the form can
@@ -1934,13 +1960,20 @@ describe("getOrderAvailability", () => {
   /** The probe with its driver half wired: products resolve, `service.findMany` is the widened
    *  candidate query the code-side pads then refine, and `findUnique` is the order being edited
    *  (its actuals decide which of ITS events still occupy a day). */
+  /** The order being EDITED as the probe reads it: actuals, status, held window and active lines. */
+  const editedOrder = (overrides: Record<string, unknown> = {}) => ({
+    deliveredAt: null,
+    collectedAt: null,
+    cancelledAt: null,
+    serviceStatusId: 1,
+    serviceStart: window.deliveryAt,
+    serviceEnd: window.pickupAt,
+    serviceDetails: [],
+    ...overrides,
+  });
   const mockAvailabilityPrisma = (
     candidates: ReturnType<typeof driverEvent>[],
-    editing: {
-      deliveredAt: Date | null;
-      collectedAt: Date | null;
-      cancelledAt: Date | null;
-    } = { deliveredAt: null, collectedAt: null, cancelledAt: null },
+    editing: Record<string, unknown> = {},
   ) => {
     const findMany = vi.fn().mockResolvedValue(candidates);
     (getPrismaClient as Mock).mockResolvedValue({
@@ -1949,7 +1982,7 @@ describe("getOrderAvailability", () => {
       },
       serviceDetail: { findMany: vi.fn().mockResolvedValue([]) },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
-      service: { findMany, findUnique: vi.fn().mockResolvedValue(editing) },
+      service: { findMany, findUnique: vi.fn().mockResolvedValue(editedOrder(editing)) },
     });
     return { findMany };
   };
@@ -1995,12 +2028,7 @@ describe("getOrderAvailability", () => {
       },
       serviceDetail: { findMany: heldFindMany },
       appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
-      service: {
-        findMany,
-        findUnique: vi
-          .fn()
-          .mockResolvedValue({ deliveredAt: null, collectedAt: null, cancelledAt: null }),
-      },
+      service: { findMany, findUnique: vi.fn().mockResolvedValue(editedOrder()) },
     });
     await getOrderAvailability(
       availabilityReq({ ...window, productIds: [3], assignedUserId: 2, excludeOrderId: 12 }),
@@ -2020,6 +2048,68 @@ describe("getOrderAvailability", () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { not: 12 } }) }),
     );
+  });
+
+  it("an EDIT never reports less than what the order already holds for its own window", async () => {
+    // The 2026-12-08 bug, second half: a conflict born AFTER confirmation (another order's pickup
+    // running late) must not strip the edited order's lines the moment its edit opens. 63 chairs
+    // held, every other unit taken by a late pickup → the pool still answers 63 for this order.
+    const lines = [{ productId: 3, variantId: null, quantity: 63, isRental: true }];
+    const mockEdit = (requestWindow: { deliveryAt: Date; pickupAt: Date }) => {
+      (getPrismaClient as Mock).mockResolvedValue({
+        product: {
+          findMany: vi.fn().mockResolvedValue([{ id: 3, quantity: 100, productBusinessTypeId: 1, variants: [] }]),
+        },
+        serviceDetail: {
+          findMany: vi.fn().mockResolvedValue([heldLine(3, 100, null, { id: 77, client: "Lorena Ruiz" })]),
+        },
+        appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
+        service: { findUnique: vi.fn().mockResolvedValue(editedOrder({ serviceDetails: lines })) },
+      });
+      return getOrderAvailability(
+        availabilityReq({ ...requestWindow, productIds: [3], excludeOrderId: 12 }),
+        {} as Response,
+      );
+    };
+
+    await mockEdit(window);
+    expect(successData<OrderAvailabilityResponseModel>().availability[0]).toMatchObject({
+      productId: 3,
+      available: 63,
+    });
+
+    // Moving the pickup OUTSIDE the held window is a new question: the full count applies.
+    vi.clearAllMocks();
+    await mockEdit({ ...window, pickupAt: new Date("2026-08-03T10:00:00.000Z") });
+    expect(successData<OrderAvailabilityResponseModel>().availability[0]).toMatchObject({
+      productId: 3,
+      available: 0,
+    });
+  });
+
+  it("an edited order that reserves nothing (cancelled) keeps no floor", async () => {
+    (getPrismaClient as Mock).mockResolvedValue({
+      product: {
+        findMany: vi.fn().mockResolvedValue([{ id: 3, quantity: 100, productBusinessTypeId: 1, variants: [] }]),
+      },
+      serviceDetail: { findMany: vi.fn().mockResolvedValue([heldLine(3, 100)]) },
+      appPreference: { findMany: vi.fn().mockResolvedValue(TIMING_PREFERENCES) },
+      service: {
+        findUnique: vi.fn().mockResolvedValue(
+          editedOrder({
+            cancelledAt: new Date("2026-07-20T10:00:00.000Z"),
+            serviceDetails: [{ productId: 3, variantId: null, quantity: 63, isRental: true }],
+          }),
+        ),
+      },
+    });
+    await getOrderAvailability(
+      availabilityReq({ ...window, productIds: [3], excludeOrderId: 12 }),
+      {} as Response,
+    );
+    expect(successData<OrderAvailabilityResponseModel>().availability[0]).toMatchObject({
+      available: 0,
+    });
   });
 
   it("answers FREE, without asking, for an order that occupies nobody's day", async () => {

@@ -25,6 +25,7 @@ import {
   sumByPool,
   variantLabelOf,
   buildRentedInWindowWhere,
+  keptRentalByPool,
   canRecordDepositCollection,
   canRecordSettlement,
   computeBilledDays,
@@ -567,11 +568,15 @@ describe("parseSpacingMinutes", () => {
 describe("buildRentedInWindowWhere", () => {
   const start = new Date("2026-08-01T14:00:00Z");
   const end = new Date("2026-08-02T10:00:00Z");
+  const now = new Date("2026-07-30T12:00:00Z");
+  const branchesOf = (where: ReturnType<typeof buildRentedInWindowWhere>) =>
+    (where.service as { OR: Array<Record<string, unknown>> }).OR;
 
-  it("holds OUT statuses unconditionally and WINDOW ones only by overlap, from the flags", () => {
+  it("holds OUT statuses until projected back, and WINDOW ones only by overlap, from the flags", () => {
     expect(
       buildRentedInWindowWhere([3, 4], start, end, SEEDED_HOLDING_IDS, {
         turnaroundMinutes: 0,
+        now,
       }),
     ).toEqual({
       productId: { in: [3, 4] },
@@ -581,8 +586,12 @@ describe("buildRentedInWindowWhere", () => {
         isActive: true,
         cancelledAt: null,
         OR: [
-          // En ruta + Entregado + Recolectado (units on the truck, out, or being washed).
-          { serviceStatusId: { in: [3, 4, 5] } },
+          // En ruta + Entregado + Recolectado: out, and back too late for this window…
+          { serviceStatusId: { in: [3, 4, 5] }, collectedAt: null, serviceEnd: { gt: start } },
+          // …or the pickup is overdue (when they come back is unknown)…
+          { serviceStatusId: { in: [3, 4, 5] }, collectedAt: null, serviceEnd: { lt: now } },
+          // …or collected and still in the wash when this window starts.
+          { serviceStatusId: { in: [3, 4, 5] }, collectedAt: { gt: start } },
           {
             serviceStatusId: { in: [1] },
             serviceStart: { lt: end },
@@ -593,14 +602,33 @@ describe("buildRentedInWindowWhere", () => {
     });
   });
 
+  it("an order already OUT frees its units at its scheduled pickup + washing, not at Listo", () => {
+    // The 2026-12-08 bug: a delivered order (pickup Dec 9 20:00, 15' washing) reserved the WHOLE
+    // fleet for every future date, so opening the edit of an unrelated Dec 12 order stripped its
+    // lines. Its units are held only while `pickup > windowStart − turnaround`.
+    const where = buildRentedInWindowWhere([3], start, end, SEEDED_HOLDING_IDS, {
+      turnaroundMinutes: 15,
+      now,
+    });
+    const [stillOut, overdue, washing] = branchesOf(where);
+    const cleared = new Date("2026-08-01T13:45:00Z");
+    expect(stillOut).toMatchObject({ collectedAt: null, serviceEnd: { gt: cleared } });
+    // Collected: the ACTUAL return decides, washed by `collectedAt + turnaround`.
+    expect(washing).toMatchObject({ collectedAt: { gt: cleared } });
+    // A pickup in the past with nothing collected holds every window — the strict `<` matches
+    // `classifyHold`'s `overdue`.
+    expect(overdue).toMatchObject({ collectedAt: null, serviceEnd: { lt: now } });
+  });
+
   it("keeps units held for the WASHING period past the billed window", () => {
     // Goods come back dirty: an event ending at 10:00 does not free its chairs at 10:00. Without
     // this, two future orders two hours apart both passed — the check said yes and the business
     // couldn't deliver.
     const where = buildRentedInWindowWhere([3], start, end, SEEDED_HOLDING_IDS, {
       turnaroundMinutes: 120,
+      now,
     });
-    const windowBranch = (where.service as { OR: Array<Record<string, unknown>> }).OR[1];
+    const windowBranch = branchesOf(where)[3];
     // Expressed as "held rows whose end is after (start − turnaround)" — the same comparison as
     // `heldEnd + turnaround > start`, but a plain column compare the index can serve.
     expect(windowBranch).toMatchObject({
@@ -614,8 +642,9 @@ describe("buildRentedInWindowWhere", () => {
     // created AHEAD of an existing booking used to pass this, eating that booking's washing time.
     const where = buildRentedInWindowWhere([3], start, end, SEEDED_HOLDING_IDS, {
       turnaroundMinutes: 120,
+      now,
     });
-    const windowBranch = (where.service as { OR: Array<Record<string, unknown>> }).OR[1];
+    const windowBranch = branchesOf(where)[3];
     expect(windowBranch).toMatchObject({
       serviceStart: { lt: new Date("2026-08-02T12:00:00Z") },
     });
@@ -627,14 +656,89 @@ describe("buildRentedInWindowWhere", () => {
       new Date(),
       new Date(),
       { out: [], window: [] },
-      { turnaroundMinutes: 0 },
+      { turnaroundMinutes: 0, now },
     );
-    expect(where.service).toMatchObject({
-      OR: [
-        { serviceStatusId: { in: [] } },
-        expect.objectContaining({ serviceStatusId: { in: [] } }),
-      ],
-    });
+    for (const branch of branchesOf(where)) {
+      expect(branch).toMatchObject({ serviceStatusId: { in: [] } });
+    }
+  });
+});
+
+describe("keptRentalByPool", () => {
+  const products = new Map([
+    [3, { id: 3, sharedStock: false }],
+    [4, { id: 4, sharedStock: true }],
+  ]);
+  const order = {
+    serviceStart: new Date("2026-12-12T15:00:00Z"),
+    serviceEnd: new Date("2026-12-13T19:30:00Z"),
+    serviceStatusId: 1, // Pendiente — holds by WINDOW
+    cancelledAt: null as Date | null,
+    lines: [
+      { productId: 3, variantId: null, quantity: 63, isRental: true },
+      { productId: 4, variantId: 7, quantity: 5, isRental: true },
+      { productId: 4, variantId: 8, quantity: 3, isRental: true },
+      { productId: 9, variantId: null, quantity: 2, isRental: false },
+    ],
+  };
+
+  it("an edit keeps what the order already holds, per pool, for its own window", () => {
+    // Opening the edit of a confirmed order must never strip its lines: keeping the same units for
+    // the same time adds no demand, so a conflict born after confirmation cannot take them away.
+    expect(
+      keptRentalByPool(
+        order,
+        { start: order.serviceStart, end: order.serviceEnd },
+        SEEDED_HOLDING_IDS,
+        products,
+      ),
+    ).toEqual(
+      new Map([
+        ["3:", 63],
+        ["4:", 8], // a SHARED pool sums its configurations; the sale line holds no rental units
+      ]),
+    );
+    // An order already OUT (Entregado) keeps its units the same way.
+    expect(
+      keptRentalByPool(
+        { ...order, serviceStatusId: 3 },
+        { start: order.serviceStart, end: order.serviceEnd },
+        SEEDED_HOLDING_IDS,
+        products,
+      ).get("3:"),
+    ).toBe(63);
+  });
+
+  it("a NARROWER window keeps them too — less time is never more demand", () => {
+    const kept = keptRentalByPool(
+      order,
+      { start: new Date("2026-12-12T16:00:00Z"), end: new Date("2026-12-13T18:00:00Z") },
+      SEEDED_HOLDING_IDS,
+      products,
+    );
+    expect(kept.get("3:")).toBe(63);
+  });
+
+  it("a window reaching OUTSIDE the held one is a new question — nothing is kept", () => {
+    const keptFor = (start: Date, end: Date) =>
+      keptRentalByPool(order, { start, end }, SEEDED_HOLDING_IDS, products).size;
+    expect(keptFor(order.serviceStart, new Date("2026-12-14T19:30:00Z"))).toBe(0);
+    expect(keptFor(new Date("2026-12-11T15:00:00Z"), order.serviceEnd)).toBe(0);
+  });
+
+  it("keeps nothing for an order that reserves nothing, a create, or a window with no pickup", () => {
+    const window = { start: order.serviceStart, end: order.serviceEnd };
+    // Cancelled, or sitting on a step that holds nothing (Listo).
+    expect(
+      keptRentalByPool({ ...order, cancelledAt: new Date() }, window, SEEDED_HOLDING_IDS, products).size,
+    ).toBe(0);
+    expect(
+      keptRentalByPool({ ...order, serviceStatusId: 6 }, window, SEEDED_HOLDING_IDS, products).size,
+    ).toBe(0);
+    expect(keptRentalByPool(null, window, SEEDED_HOLDING_IDS, products).size).toBe(0);
+    expect(
+      keptRentalByPool(order, { ...window, end: undefined }, SEEDED_HOLDING_IDS, products).size,
+    ).toBe(0);
   });
 });
 

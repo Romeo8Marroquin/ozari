@@ -193,7 +193,9 @@ export function disruptiveStates(
 /**
  * The status ids that hold rental units, split by HOW they hold — the single source the availability
  * queries (`buildRentedNowWhere`, `buildRentedInWindowWhere`) read:
- * - `out` — held unconditionally (on the truck, at the event, or awaiting washing);
+ * - `out` — the units left the shelf (on the truck, at the event, or awaiting washing): held NOW
+ *   unconditionally, held for a FUTURE window until projected back + washed (see
+ *   `buildRentedInWindowWhere`);
  * - `window` — held only while the requested moment/window overlaps the order's billed period.
  *
  * Deliberately computed over the WHOLE catalog (inactive rows included): unpublishing a status must

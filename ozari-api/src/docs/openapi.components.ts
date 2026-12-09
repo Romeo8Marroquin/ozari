@@ -944,8 +944,10 @@ export const schemas: Record<string, Schema> = {
         enum: ["NONE", "WINDOW", "OUT"],
         description:
           "How a rental line in this status affects the fleet: `NONE` (available), `WINDOW` (held " +
-          "only during the order's billed period) or `OUT` (held unconditionally — on the truck, " +
-          "at the event, or back but not yet washed).",
+          "only during the order's billed period) or `OUT` (the units left the shelf — on the " +
+          "truck, at the event, or back but not yet washed: held NOW until \"Listo\"; for a future " +
+          "window, until the scheduled pickup or actual collection plus the washing time, and for " +
+          "every window once the pickup is overdue).",
         example: "OUT",
       },
       requiresEvidence: { type: "boolean", example: true },
@@ -1674,9 +1676,10 @@ export const schemas: Record<string, Schema> = {
       "yet): `OVERLAP` its period overlaps this one; `TURNAROUND_BEFORE` it ends first but its " +
       "units are still being washed when this delivery needs them; `TURNAROUND_AFTER` it starts " +
       "after this one ends, but this order's units would still be in the wash. By WHERE the units " +
-      "are (an `OUT` status holds whatever its dates): `ON_ROUTE` on the way to the client; " +
-      "`AT_CLIENT` delivered, not collected; `AWAITING_READY` collected and washing, released only " +
-      "when \"Listo\" is pressed.",
+      "are (an `OUT` status holds until its scheduled pickup — or its actual collection — plus " +
+      "the washing time, and for every window once that pickup is overdue): `ON_ROUTE` on the " +
+      "way to the client; `AT_CLIENT` delivered, not collected; `AWAITING_READY` collected and " +
+      "still washing when this window starts.",
     required: ["orderId", "clientName", "quantity", "reason"],
     properties: {
       orderId: { type: "integer", example: 42 },
@@ -1701,8 +1704,9 @@ export const schemas: Record<string, Schema> = {
       overdue: {
         type: "boolean",
         description:
-          "Present (true) only when the hold outlived its plan: `AT_CLIENT` past its pickup time, " +
-          "or `AWAITING_READY` past its washing time — the units free up by updating that order.",
+          "Present (true) only when the hold outlived its plan: `AT_CLIENT`/`ON_ROUTE` past its " +
+          "pickup time (then it holds every window — when the units return is unknown), or " +
+          "`AWAITING_READY` past its washing time — the units free up by updating that order.",
         example: true,
       },
     },
