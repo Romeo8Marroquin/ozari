@@ -19,8 +19,10 @@
 >
 > **Two design refinements the answers forced (they supersede §3.1/§4.3 below):**
 > - `holdsInventory` is **not a boolean** — it is `inventoryHold: NONE | WINDOW | OUT`. `WINDOW`
->   holds only inside the order's billed period (Pendiente); `OUT` holds unconditionally (En ruta,
->   Entregado, and now Recolectado). One field expresses the whole availability rule.
+>   holds only inside the order's billed period (Pendiente); `OUT` holds NOW unconditionally (En ruta,
+>   Entregado, and now Recolectado) — and for a FUTURE window until projected back + washed, or for
+>   every window once the pickup is overdue (2026-12-08, EPIC-2-ORDERS §6b). One field expresses the
+>   whole availability rule.
 > - Tracked actuals are stamped by a declared **`tracksEvent: DELIVERY | COLLECTION`** flag, never by
 >   a status id or a pipeline position — so inserting a step can never mis-stamp `deliveredAt` /
 >   `collectedAt`, and `readyAt` is stamped purely by "this move completed the applicable pipeline".

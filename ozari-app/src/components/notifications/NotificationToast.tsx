@@ -5,71 +5,12 @@ import { useTranslation } from 'react-i18next';
 import { prefersReducedMotion } from '@utils/motion';
 import { DEFAULT_MAX_WIDTH, VARIANT_STYLES } from './notificationConfig';
 import { useNotificationStore, type NotificationItem } from './notificationStore';
+import { TAB_SHOULDER, buildToastOutline } from './toastShape';
 
 interface NotificationToastProps {
   item: NotificationItem;
   /** Screen edge the title tab is anchored to (follows the host position). */
   align: 'left' | 'right';
-}
-
-const TAB_RADIUS = 12;
-const BODY_RADIUS = 16;
-const FILLET = 13;
-
-/**
- * Builds the SVG outline of the whole toast as a single shape: a title pill fused to
- * a wider body via a concave fillet (the "folder tab"). It's parameterized by the
- * current body width (`bodyW`) AND total height, both anchored to the pill's corner, so
- * the body literally unfolds out of the pill (width + height) and folds back into it —
- * that's what makes the enter/exit read as one integrated element instead of two.
- *
- * `W` is the surface box width (the final/full body width); the body is drawn against
- * the anchored edge (right edge `W` for right-align, left edge `0` for left-align).
- */
-function buildClipPath(
-  W: number,
-  Ht: number,
-  Wt: number,
-  bodyW: number,
-  totalH: number,
-  align: 'left' | 'right',
-): string {
-  const bodyH = Math.max(0, totalH - Ht);
-  const rt = Math.min(TAB_RADIUS, Wt / 2, Ht / 2);
-
-  // While the body is barely there, draw just the rounded pill.
-  if (bodyH < 0.75) {
-    const x0 = align === 'right' ? W - Wt : 0;
-    const x1 = align === 'right' ? W : Wt;
-    return (
-      `M ${x0 + rt} 0 H ${x1 - rt} A ${rt} ${rt} 0 0 1 ${x1} ${rt} V ${Ht - rt} ` +
-      `A ${rt} ${rt} 0 0 1 ${x1 - rt} ${Ht} H ${x0 + rt} A ${rt} ${rt} 0 0 1 ${x0} ${Ht - rt} ` +
-      `V ${rt} A ${rt} ${rt} 0 0 1 ${x0 + rt} 0 Z`
-    );
-  }
-
-  const w = Math.max(bodyW, Wt);
-  const r = Math.min(BODY_RADIUS, w / 2, bodyH / 2);
-  const f = Math.max(0, Math.min(FILLET, bodyH, w - Wt - r));
-
-  if (align === 'left') {
-    // Pill spans [0, Wt]; body spans [0, w] (extends right of the pill).
-    return (
-      `M ${rt} 0 H ${Wt - rt} A ${rt} ${rt} 0 0 1 ${Wt} ${rt} V ${Ht - f} ` +
-      `A ${f} ${f} 0 0 0 ${Wt + f} ${Ht} H ${w - r} A ${r} ${r} 0 0 1 ${w} ${Ht + r} ` +
-      `V ${totalH - r} A ${r} ${r} 0 0 1 ${w - r} ${totalH} H ${r} A ${r} ${r} 0 0 1 0 ${totalH - r} ` +
-      `V ${rt} A ${rt} ${rt} 0 0 1 ${rt} 0 Z`
-    );
-  }
-
-  // Pill spans [W-Wt, W]; body spans [W-w, W] (extends left of the pill).
-  const bx0 = W - w;
-  return (
-    `M ${W - Wt + rt} 0 H ${W - rt} A ${rt} ${rt} 0 0 1 ${W} ${rt} V ${totalH - r} ` +
-    `A ${r} ${r} 0 0 1 ${W - r} ${totalH} H ${bx0 + r} A ${r} ${r} 0 0 1 ${bx0} ${totalH - r} ` +
-    `V ${Ht + r} A ${r} ${r} 0 0 1 ${bx0 + r} ${Ht} H ${W - Wt - f} A ${f} ${f} 0 0 0 ${W - Wt} ${Ht - f} ` +
-    `V ${rt} A ${rt} ${rt} 0 0 1 ${W - Wt + rt} 0 Z`
-  );
 }
 
 /**
@@ -137,11 +78,20 @@ const NotificationToast: React.FC<NotificationToastProps> = ({ item, align }) =>
 
   useGSAP(
     () => {
+      const root = rootRef.current;
       const surface = surfaceRef.current;
       const tab = tabRef.current;
       const body = bodyRef.current;
       /* v8 ignore next -- defensive: these refs are always attached by the time this layout effect runs */
-      if (!surface || !tab || !body) return;
+      if (!root || !surface || !tab || !body) return;
+
+      // The body always reaches a full shoulder past the pill, so the joint shows the WHOLE tab
+      // curve however short the message is (`TAB_SHOULDER`) — capped by the host column like the
+      // max width, where the outline then shrinks its joint to fit instead of folding over.
+      // Set before any width is measured: it is part of the natural size being measured.
+      const reserveShoulder = (tabWidth: number): void => {
+        root.style.minWidth = `min(${tabWidth + TAB_SHOULDER}px, 100%)`;
+      };
 
       // Measure the toast at its natural full size. Crucially we LOCK the surface width
       // FIRST — rounded up so a sub-pixel can't shave the text into an extra line — and
@@ -150,8 +100,10 @@ const NotificationToast: React.FC<NotificationToastProps> = ({ item, align }) =>
       // settles; measuring before locking targeted the wrong (pre-wrap) height.
       gsap.set(body, { height: 'auto', opacity: 1 });
       gsap.set(surface, { width: 'auto' });
-      let W = Math.ceil(surface.getBoundingClientRect().width);
+      // The pill is `w-fit`, so its width never depends on the surface's.
       let Wt = tab.offsetWidth;
+      reserveShoulder(Wt);
+      let W = Math.ceil(surface.getBoundingClientRect().width);
       let Ht = tab.offsetHeight;
       gsap.set(surface, { width: W });
       let bodyH = body.offsetHeight;
@@ -164,7 +116,7 @@ const NotificationToast: React.FC<NotificationToastProps> = ({ item, align }) =>
         const visibleBodyH = bodyH * clamped;
         const bodyW = Wt + (W - Wt) * clamped;
         const totalH = Ht + visibleBodyH;
-        const clip = buildClipPath(W, Ht, Wt, bodyW, totalH, align);
+        const clip = buildToastOutline(W, Ht, Wt, bodyW, totalH, align);
         body.style.height = `${visibleBodyH}px`;
         surface.style.clipPath = `path("${clip}")`;
         // Keep the focus ring on the SAME shape every frame, sized to the surface's own
@@ -199,7 +151,7 @@ const NotificationToast: React.FC<NotificationToastProps> = ({ item, align }) =>
         bodyH = body.offsetHeight;
         dimsRef.current.bodyH = bodyH;
         const totalH = Ht + bodyH;
-        const finalClip = buildClipPath(W, Ht, Wt, W, totalH, align);
+        const finalClip = buildToastOutline(W, Ht, Wt, W, totalH, align);
         surface.style.clipPath = `path("${finalClip}")`;
         // Keep the focus ring (an SVG stroke of the exact same outline) in sync, so the
         // whole component shows ONE continuous border when focused — never two boxes.
@@ -230,8 +182,9 @@ const NotificationToast: React.FC<NotificationToastProps> = ({ item, align }) =>
         resizeFrame = 0;
         if (!entered || exitingRef.current) return;
         gsap.set(surface, { width: 'auto' });
-        W = Math.ceil(surface.getBoundingClientRect().width);
         Wt = tab.offsetWidth;
+        reserveShoulder(Wt);
+        W = Math.ceil(surface.getBoundingClientRect().width);
         Ht = tab.offsetHeight;
         gsap.set(surface, { width: W });
         dimsRef.current = { ...dimsRef.current, W, Wt, Ht };

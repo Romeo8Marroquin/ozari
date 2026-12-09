@@ -709,13 +709,27 @@ create/update validator — "unassigned" is deleted rather than modelled.
   overdue? }`, on the product for a plain/shared pool and on each variant for per-variant pools.
   `classifyHold` reads the status FLAG then the ACTUALS: `WINDOW` → `OVERLAP` / `TURNAROUND_BEFORE`
   (the other order's washing) / `TURNAROUND_AFTER` (this order's washing); `OUT` → `ON_ROUTE` /
-  `AT_CLIENT` / `AWAITING_READY` (washing until "Listo"); `overdue` = a collection never marked or a
-  "Listo" never pressed. Shaped ONLY by `projectStockHolds` (Admin; anyone else gets nothing — never
+  `AT_CLIENT` / `AWAITING_READY` (still washing when this window starts); `overdue` = a collection never
+  marked (then it holds EVERY window) or a "Listo" never pressed. Shaped ONLY by `projectStockHolds` (Admin; anyone else gets nothing — never
   another client's name). The form shows them in `OrderStockConflicts` at the foot of the Productos
   card (`stockConflictEntries`): every pool with holds, every pool the order is short on (no holds ⇒
   "es todo lo que hay"), and every pair the reconcile REMOVED for the current window (its line is
   gone, so `removedPairs` keeps the reason, tagged with the window — a new window drops it by
   derivation). Informative only: the order is still created with whatever is free.
+- ⚠️ **An order already OUT holds until it is PROJECTED back, not "while it is out" (owner,
+  2026-12-08).** For a future window, `buildRentedInWindowWhere` holds an `OUT` order's units only
+  while its scheduled pickup (or, once collected, its actual `collectedAt`) + the turnaround is after
+  the window's start — "are they out NOW?" is `buildRentedNowWhere`'s question (the live shelf, which
+  still waits for "Listo"). Holding them for every window was the bug: one delivered order (pickup Wed
+  20:00) reserved the whole fleet for every future date, so opening the edit of an unrelated Saturday
+  order stripped all its lines. **Only an OVERDUE pickup** (time passed, no collection marked) holds
+  every window — the units are at the client and their return is unknown. A forgotten "Listo" does
+  NOT: collected units are home. The check takes `now` explicitly (`RentedWindowOptions.now`).
+- ⚠️ **An EDIT never loses what it already holds (`keptRentalByPool`, owner 2026-12-08).** While the
+  edited window stays INSIDE the one the order holds, each rental pool's takeable figure is floored
+  at the order's own quantity — in the save AND the probe, so the form never strips a line the save
+  would accept. Safe because confirmation froze those units and keeping them adds no demand; a
+  window reaching outside the held one is a new question and gets the full count.
 - The block is also **exactly the `.ics` event** (`DTSTART = at − padBefore`).
 
 ---

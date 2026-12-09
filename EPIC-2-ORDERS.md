@@ -33,7 +33,8 @@
 > (`priceOrderLine`: Día × billed days, Evento flat; Hora/Semana/Mes = a clean 400
 > `unsupportedRentTimeUnit` until the billing engine grows — never silent wrong billing). ONE
 > `$transaction`: `SELECT … FOR UPDATE` product locks → window availability
-> (`buildRentedInWindowWhere` — PENDING by overlap, DELIVERED/EN_ROUTE unconditional) → sale-stock
+> (`buildRentedInWindowWhere` — PENDING by overlap, DELIVERED/EN_ROUTE until projected back; see §6b)
+> → sale-stock
 > decrement → the spacing rule read from `app_preferences` → create as PENDING + the first
 > status-history row. Stock conflicts are a structured **409** (`data.conflicts` — the error
 > envelope gained an optional `data` field); spacing conflicts 409 too (phantom-insert race on
@@ -380,7 +381,7 @@ controller is the thing that would make this expensive.
 
 | Rule | State |
 |---|---|
-| **Goods conflict, future events** | ✅ Real. `buildRentedInWindowWhere` counts every line whose order's status holds: `OUT` unconditionally, `WINDOW` only when `serviceStart < windowEnd && serviceEnd > windowStart`. Re-checked INSIDE the create/update transaction under `SELECT … FOR UPDATE` product locks, so two concurrent bookings can't both pass. Edit excludes the order itself. |
+| **Goods conflict, future events** | ✅ Real. `buildRentedInWindowWhere` counts every line whose order's status holds: `OUT` until projected back + washed (scheduled pickup, or actual collection, + turnaround — and for every window once the pickup is overdue; **2026-12-08**, it used to be unconditional and one delivered order froze the whole fleet for every future date), `WINDOW` only when `serviceStart < windowEnd && serviceEnd > windowStart`. Re-checked INSIDE the create/update transaction under `SELECT … FOR UPDATE` product locks, so two concurrent bookings can't both pass. Edit excludes the order itself, and keeps what it already holds while its window stays inside the held one (`keptRentalByPool`) — MODULES.md §3 (Stock HOLDS). |
 | **Physical-delivery conflict (the logistics pad)** | ✅ Real, and it blocks the admin too. **Rewritten 2026-07-30 as a per-DRIVER rule** (`logistics/buildDriverConflictWhere` + `refineConflicts`, EPIC-2-DRIVER-AVAILABILITY): each event occupies `[at − gap/2, at + gap/2]` of its assignee's day and two blocks may not overlap — numerically identical to the old global `buildSpacingConflictWhere`, which is GONE. Exclusive bounds (exactly the gap apart is allowed). Also covers the order's own delivery vs collection (`selfOverlap`). |
 | **Spacing is parametrized** | ✅ `app_preferences.orders.logisticsSpacingMinutes` (60), read from the DB inside the transaction — never hardcoded. An admin screen can change it with zero code change. |
 | **Washing turnaround** | ✅ **Wired 2026-07-29, both sides 2026-12-02.** `orders.turnaroundMinutes` (120) widens the hold on BOTH orders: a held row blocks while `serviceEnd > windowStart − turnaround` (its units are still washing when this delivery needs them) **and** `serviceStart < windowEnd + turnaround` (THIS order's units would still be washing when it goes out — the first fix only had the first side, so an order created AHEAD of an existing booking could eat that booking's washing time). Read with the spacing rule in ONE query (`loadOrderTimingPreferences`) by create, edit, reopen AND the availability probe — the probe must answer with the same rule the save enforces. `0` is a valid setting (no cleaning step) and restores the old behaviour exactly. |

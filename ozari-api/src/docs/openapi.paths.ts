@@ -1395,7 +1395,11 @@ export const paths: OpenAPIV3.PathsObject = {
         "day, plus whether the order's own two events are too close to each other. An `EDIT` " +
         "passes `excludeOrderId` so both halves drop the order from their own counts, and a " +
         "cancelled or already-performed order answers free in both — the probe asks exactly the " +
-        "question the save asks. Read-only + " +
+        "question the save asks. While the window stays INSIDE the one the edited order already " +
+        "holds, a rental pool never reports less than that order's own quantity: an edit keeps " +
+        "what it already has (the save applies the same floor). An order already out holds its " +
+        "units until its scheduled pickup (or actual collection) plus the washing time — for " +
+        "every window only once that pickup is overdue. Read-only + " +
         "ADVISORY in both halves — create/edit re-derive everything under the product locks and " +
         "that `409` is the authority. Authenticated limiter (100/min).",
       security: [{ ApiKeyAuth: [], BearerAuth: [] }],
@@ -1586,7 +1590,10 @@ export const paths: OpenAPIV3.PathsObject = {
         "when the line has one) and only while the order still holds it (`holdsSaleStock`), and rental " +
         "availability plus the logistics pad are re-checked **excluding this order** — it is " +
         "holding its own current lines and already occupies its own blocks, so it can never " +
-        "conflict with itself. The pad is checked against the NEW assignee, so handing the order " +
+        "conflict with itself. While the new window stays INSIDE the one the order already holds, " +
+        "each rental pool keeps at least what the order already has (confirmation froze those " +
+        "units; keeping them adds no demand), so a typo fix never `409`s on a conflict that " +
+        "appeared after the order was confirmed. The pad is checked against the NEW assignee, so handing the order " +
         "to another driver is validated against THAT driver's day. An order whose status reserves " +
         "nothing (finished, or cancelled) is a pure paperwork edit as far as stock is concerned.\n\n" +
         "The lifecycle is untouched: an edit never moves the status, stamps an actual or writes " +

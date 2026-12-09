@@ -11,8 +11,11 @@
  * - `NONE`   — available (Listo returned the units to the fleet; Cancelado never held them);
  * - `WINDOW` — held only while `now` falls inside the order's billed `[serviceStart, serviceEnd]`
  *              (Pendiente: a booking for next week must not reduce TODAY's count);
- * - `OUT`    — held unconditionally, however late: on the truck (En ruta), at the event (Entregado),
- *              or back but not yet washed (Recolectado — the washing period, owner 2026-07-27).
+ * - `OUT`    — the units left the shelf: on the truck (En ruta), at the event (Entregado), or back but
+ *              not yet washed (Recolectado — the washing period, owner 2026-07-27). NOW they are held
+ *              until "Listo", however late; for a FUTURE window they are held until projected back
+ *              and washed — scheduled pickup (or actual collection) + turnaround — and for every
+ *              window once the pickup is overdue (`buildRentedInWindowWhere`, owner 2026-12-08).
  */
 export enum InventoryHoldEnum {
   NONE = "NONE",

@@ -39,11 +39,13 @@ export const heldLineSelect = {
 /**
  * WHY one held order's units are not free for the window — see `StockHoldReasonModel`.
  *
- * An `OUT` status holds unconditionally, so its reason is WHERE the units physically are, read from
- * the ACTUALS (collected → in the wash, delivered → with the client, neither → on the way). A
+ * An `OUT` status was matched because its units are not back (and washed) in time for the window —
+ * or because its pickup is overdue — so its reason is WHERE the units physically are, read from the
+ * ACTUALS (collected → in the wash, delivered → with the client, neither → on the way). A
  * `WINDOW` status holds by its dates, which `buildRentedInWindowWhere` already matched on three
  * possible grounds — this tells them apart: the periods overlap, or one of the two orders' WASHING
- * time is what joins them. Pure; `now` only decides `overdue`.
+ * time is what joins them. Pure; `now` only decides `overdue`, with the SAME strict bound the query
+ * uses for "the pickup passed and nobody marked it".
  */
 export function classifyHold(
   order: Omit<HeldOrderModel, "id" | "deliveryNameKms">,
@@ -55,13 +57,10 @@ export function classifyHold(
       const washedAt = order.collectedAt.getTime() + window.turnaroundMinutes * MINUTE_MS;
       return { reason: "AWAITING_READY", overdue: washedAt < window.now.getTime() };
     }
-    if (order.deliveredAt) {
-      return {
-        reason: "AT_CLIENT",
-        overdue: order.pickupAt !== null && order.pickupAt < window.now,
-      };
-    }
-    return { reason: "ON_ROUTE", overdue: false };
+    // Still out: late once the pickup passed with no collection marked — which is also what makes
+    // the query hold it for EVERY window, so the flag tells the admin why it reaches this far.
+    const overdue = order.pickupAt !== null && order.pickupAt < window.now;
+    return { reason: order.deliveredAt ? "AT_CLIENT" : "ON_ROUTE", overdue };
   }
   if (order.serviceEnd <= window.windowStart) {
     return { reason: "TURNAROUND_BEFORE", overdue: false };

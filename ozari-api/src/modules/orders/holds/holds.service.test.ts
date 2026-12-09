@@ -59,7 +59,8 @@ describe("classifyHold", () => {
   });
 
   it("an OUT order holds by WHERE its units are, read from the actuals — never its dates", () => {
-    // Far-away dates on purpose: an OUT status holds whatever its window says.
+    // Far-away start on purpose: an order already out can't "start after" this window, so its
+    // reason is where the units are, never a date comparison.
     const out = order({ serviceStatusId: 4, serviceStart: at("2026-07-01T00:00:00Z") });
     expect(classifyHold({ ...out, serviceStatusId: 3 }, HOLDING, WINDOW)).toEqual({
       reason: "ON_ROUTE",
@@ -82,6 +83,15 @@ describe("classifyHold", () => {
     });
     // A delivered purchase-like row with no pickup can never be overdue on a pickup it lacks.
     expect(classifyHold({ ...out, pickupAt: null }, HOLDING, WINDOW).overdue).toBe(false);
+    // Still on the way with the pickup already past: just as late — and, like the query, it then
+    // holds every window, so the flag is what explains a hold reaching this far ahead.
+    expect(
+      classifyHold(
+        { ...out, serviceStatusId: 3, deliveredAt: null, pickupAt: at("2026-07-29T09:00:00Z") },
+        HOLDING,
+        WINDOW,
+      ),
+    ).toEqual({ reason: "ON_ROUTE", overdue: true });
     // Collected at 08:00 with two hours of washing: ready at 10:00, "Listo" still not pressed at 12:00.
     expect(
       classifyHold({ ...out, serviceStatusId: 5, collectedAt: at("2026-07-30T08:00:00Z") }, HOLDING, WINDOW),
